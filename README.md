@@ -16,6 +16,49 @@ A Vencord userplugin plus a small local service that turns a private Discord DM-
 
 > Nothing in the plugin posts to Discord servers. Notes are stored in your local Memos instance and in the local core's SQLite state database.
 
+## Install on your Discord client (Windows + Vencord)
+
+Your Discord desktop client is patched by Vencord and loads plugins from `%APPDATA%\Vencord\dist`. The plugin itself is a Vencord userplugin in `src\userplugins\memosNotes`, and the local core is a separate Node service that runs at logon and manages the pinned Memos binary.
+
+**Prerequisites:** Windows 10/11 with Discord desktop, a Vencord checkout (with `pnpm`), Node.js 22.12 or newer on `PATH`, and PowerShell.
+
+1. **Install project dependencies and the pinned Memos binary** (run in the project folder):
+
+   ```powershell
+   cd "S:\OS Folders\Desktop\memos discord integration"
+   npm install
+   node scripts\fetch-memos.mjs
+   ```
+
+   This downloads pinned **Memos 26.11.3** to `.cache\memos\26.11.3\memos.exe`.
+
+2. **Sync the plugin into Vencord and build it**:
+
+   ```powershell
+   node scripts\sync-plugin.mjs C:\path\to\your\Vencord
+   cd C:\path\to\your\Vencord
+   pnpm install
+   pnpm build
+   ```
+
+   Copy the **contents** of the Vencord checkout's `dist` folder into `%APPDATA%\Vencord\dist` (overwrite existing files, including `patcher.js`, `preload.js`, `vencordDesktopMain.js`, `vencordDesktopPreload.js`, `vencordDesktopRenderer.js`, `renderer.js` and their `.css` files). Keep the folder shape flat — the files go directly in `%APPDATA%\Vencord\dist`.
+
+3. **Install and start the local core** (from the project folder):
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\install-core.ps1
+   ```
+
+   This copies the core runtime to `%APPDATA%\MemosNotes\app`, installs the pinned `memos.exe`, creates `config.json` on first run, registers a Startup launcher (`MemosNotesCore.vbs`) so the core starts hidden at every logon, starts it now, and waits for `http://127.0.0.1:5321/health`. No admin rights are needed.
+
+4. **Fully restart Discord**: quit Discord from the tray icon (not just closing the window), then reopen it. Enable **Memos Notes** in Vencord settings if it is not already enabled.
+
+5. **First run**: open **Memos Notes** in the Direct Messages list (it appears like a normal DM with the Memos app avatar). The core creates the local Memos owner account and token automatically. Click the **Memos Notes** title in the header to open Settings and choose a **Backup folder**; snapshots are written there automatically and pruned by retention.
+
+**Updating after a plugin or Vencord change:** re-run `node scripts\sync-plugin.mjs <vencord>`, rebuild Vencord with `pnpm build`, copy all `dist` files to `%APPDATA%\Vencord\dist`, then fully restart Discord. Core updates: re-run `scripts\install-core.ps1` (it refreshes the runtime while keeping `config.json`, state, notes, Memos data and backups) after stopping the running core.
+
+Data and secrets live under `%APPDATA%\MemosNotes` (`config.json`, `core-token.txt`, `state.db`, `memos-data`, `uploads`, `logs`), so Discord or Vencord updates do not erase notes. Full reference: [docs/SETUP.md](docs/SETUP.md), [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
 ## Architecture
 
 ```
