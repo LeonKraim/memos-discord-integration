@@ -4,16 +4,21 @@
  * VencordNative bridge in native.ts).
  */
 import type {
+    AttachmentData,
     BackupResult,
+    BeginAttachmentInput,
+    BeginAttachmentResult,
     CoreStatus,
     CreateNoteInput,
     ListNotesInput,
     LogTail,
     Note,
+    NoteAttachment,
     NotePositions,
     PublicSettings,
     SaveSettingsInput,
     UpdateNoteInput,
+    UploadProgress,
 } from "./types";
 import { PLUGIN_CORE_METHODS, type PluginCoreMethod } from "./types";
 
@@ -93,6 +98,12 @@ export function createCoreClient(call: NativeCall, pickFolderImpl?: FolderPicker
         tailLogs: (lines?: number) => invoke<LogTail>("tailLogs", lines === undefined ? undefined : { lines }),
         getNotePositions: () => invoke<{ positions: NotePositions }>("getNotePositions"),
         saveNotePositions: (positions: NotePositions) => invoke<{ ok: true; positions: NotePositions }>("saveNotePositions", { positions }),
+        beginAttachment: (input: BeginAttachmentInput) => invoke<BeginAttachmentResult>("beginAttachment", input),
+        appendAttachment: (uploadId: string, data: string) =>
+            invoke<UploadProgress>("appendAttachment", { uploadId, data }),
+        finishAttachment: (uploadId: string) => invoke<{ attachment: NoteAttachment }>("finishAttachment", { uploadId }),
+        cancelAttachment: (uploadId: string) => invoke<{ ok: true }>("cancelAttachment", { uploadId }),
+        getAttachment: (name: string) => invoke<{ attachment: AttachmentData }>("getAttachment", { name }),
         async pickFolder(title: string, defaultPath?: string): Promise<CoreResult<string | null>> {
             if (!pickFolderImpl) {
                 return { ok: false, error: { code: "unsupported", message: "Folder picker is not available here" } };

@@ -8,11 +8,18 @@
 export const PLUGIN_APP_NAME = "MemosNotes";
 export const MAX_NOTE_CHARS = 2000;
 export const MAX_NOTE_BYTES = 8000;
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_ATTACHMENTS_PER_NOTE = 10;
+export const MAX_UPLOAD_CHUNK_BYTES = 44 * 1024;
+export const MAX_ATTACHMENT_FILENAME = 200;
+export const LOCAL_ATTACHMENT_PREFIX = "local/";
+export const SERVER_ATTACHMENT_PREFIX = "attachments/";
 
 export const PLUGIN_CORE_METHODS = [
     "health", "status", "listNotes", "createNote", "updateNote", "deleteNote",
     "backupNow", "getSettings", "saveSettings", "tailLogs", "retrySync",
     "getNotePositions", "saveNotePositions",
+    "beginAttachment", "appendAttachment", "finishAttachment", "cancelAttachment", "getAttachment",
 ] as const;
 
 export type PluginCoreMethod = (typeof PLUGIN_CORE_METHODS)[number];
@@ -24,6 +31,39 @@ export interface NoteAttachment {
     filename: string;
     type: string;
     size: number;
+}
+
+export interface BeginAttachmentInput {
+    filename: string;
+    type?: string;
+    size?: number;
+}
+
+export interface BeginAttachmentResult {
+    uploadId: string;
+    attachment: NoteAttachment;
+}
+
+export interface UploadProgress {
+    uploadId: string;
+    received: number;
+    size: number;
+}
+
+export interface AttachmentData {
+    name: string;
+    filename: string;
+    type: string;
+    size: number;
+    content: string;
+}
+
+export function isLocalAttachment(name: unknown): boolean {
+    return typeof name === "string" && name.startsWith(LOCAL_ATTACHMENT_PREFIX) && name.length > LOCAL_ATTACHMENT_PREFIX.length;
+}
+
+export function isServerAttachment(name: unknown): boolean {
+    return typeof name === "string" && name.startsWith(SERVER_ATTACHMENT_PREFIX) && name.length > SERVER_ATTACHMENT_PREFIX.length;
 }
 
 export interface Note {
@@ -131,6 +171,7 @@ export interface ListNotesInput {
 export interface CreateNoteInput {
     content: string;
     clientId?: string;
+    attachments?: string[];
 }
 
 export interface UpdateNoteInput {

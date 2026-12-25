@@ -780,17 +780,13 @@ describe("MemosChatView search and tag filters", () => {
         const group = screen.getByRole("group", { name: "Filter by tag" });
         expect(within(group).getByText("No tags yet — add #tag to a note")).toBeTruthy();
         expect(within(group).queryAllByRole("button")).toHaveLength(0);
-        expect(screen.getByRole("button", { name: "Add tag" })).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Add tag" })).toBeNull();
         expect(rowIds(plain.container)).toEqual(["p"]);
     });
 
-    it("Add tag inserts a # into the composer, and the sent note becomes a filterable tag", async () => {
+    it("typing a #tag in the composer still creates a filterable tag chip", async () => {
         const { container, core } = await loaded();
         const input = composer();
-        fireEvent.change(input, { target: { value: "buy milk" } });
-        fireEvent.click(screen.getByRole("button", { name: "Add tag" }));
-        expect(input.value).toBe("buy milk #");
-        expect(document.activeElement).toBe(input);
         fireEvent.change(input, { target: { value: "buy milk #shopping" } });
         await act(async () => {
             fireEvent.keyDown(input, { key: "Enter" });
@@ -802,69 +798,25 @@ describe("MemosChatView search and tag filters", () => {
         expect(container.querySelector(".mn-bubble-row")?.textContent).toContain("buy milk #shopping");
     });
 
-    it("lists all existing tags in the Add tag menu and toggles them into the composer", async () => {
-        const { core, container } = await loaded({
+    it("shows filter chips for every tag and has no Add tag button or menu in the toolbar", async () => {
+        const { container } = await loaded({
             notes: [
                 { id: "a", content: "alpha #one", tags: ["one"] },
                 { id: "b", content: "beta #two #three", tags: ["two", "three"] },
             ],
         });
-        const input = composer();
-        const addBtn = screen.getByRole("button", { name: "Add tag" });
-        expect(addBtn.getAttribute("aria-haspopup")).toBe("menu");
-        expect(addBtn.getAttribute("aria-expanded")).toBe("false");
-        fireEvent.click(addBtn);
-        expect(addBtn.getAttribute("aria-expanded")).toBe("true");
-        const menu = screen.getByRole("menu", { name: "Add tags to your note" });
-        expect(within(menu).getByText("Add tags to your note")).toBeTruthy();
-        const items = within(menu).getAllByRole("menuitemcheckbox");
+        const filterGroup = screen.getByRole("group", { name: "Filter by tag" });
         // collectTags sorts alphabetically, so "three" comes before "two".
-        expect(items.map(i => i.textContent)).toEqual(["#one", "#three", "#two"]);
-        expect(items.every(i => i.getAttribute("aria-checked") === "false")).toBe(true);
-
-        fireEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "#two" }));
-        expect(input.value).toBe("#two");
-        expect(within(menu).getByRole("menuitemcheckbox", { name: "#two" }).getAttribute("aria-checked")).toBe("true");
-        fireEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "#one" }));
-        expect(input.value).toBe("#two #one");
-        fireEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "#two" }));
-        expect(input.value).toBe("#one");
-        expect(document.activeElement).toBe(input);
-
-        // New tag reopens the composer for a custom tag and closes the menu.
-        fireEvent.click(within(menu).getByRole("menuitem", { name: "New tag…" }));
-        expect(input.value).toBe("#one #");
+        expect(within(filterGroup).getAllByRole("button").map(b => b.textContent))
+            .toEqual(["All", "#one", "#three", "#two"]);
+        expect(screen.queryByRole("button", { name: "Add tag" })).toBeNull();
         expect(screen.queryByRole("menu", { name: "Add tags to your note" })).toBeNull();
-        expect(document.activeElement).toBe(input);
+        expect(container.querySelector(".mn-tag-add-wrap")).toBeNull();
+        expect(container.querySelector(".mn-tag-menu")).toBeNull();
 
-        // The selected tag rides along when the note is sent.
-        fireEvent.change(input, { target: { value: "#one note text #three" } });
-        await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
-        await waitFor(() => expect(core.callsOf("createNote").length).toBe(1));
-        expect(core.callsOf("createNote")[0]).toMatchObject({ content: "#one note text #three" });
-        await waitFor(() => expect(rowIds(container)).toHaveLength(3));
-    });
-
-    it("closes the Add tag menu with Escape, outside click, and the button again", async () => {
-        await loaded({ notes: [{ id: "a", content: "alpha #one", tags: ["one"] }] });
-        const addBtn = screen.getByRole("button", { name: "Add tag" });
-        const menuName = "Add tags to your note";
-
-        fireEvent.click(addBtn);
-        expect(screen.getByRole("menu", { name: menuName })).toBeTruthy();
-        fireEvent.keyDown(screen.getByRole("menu", { name: menuName }), { key: "Escape" });
-        expect(screen.queryByRole("menu", { name: menuName })).toBeNull();
-        expect(addBtn.getAttribute("aria-expanded")).toBe("false");
-
-        fireEvent.click(addBtn);
-        expect(screen.getByRole("menu", { name: menuName })).toBeTruthy();
-        fireEvent.mouseDown(document.body);
-        expect(screen.queryByRole("menu", { name: menuName })).toBeNull();
-
-        fireEvent.click(addBtn);
-        fireEvent.click(addBtn);
-        expect(screen.queryByRole("menu", { name: menuName })).toBeNull();
-        expect(composer().value).toBe("");
+        // Tags are still edited per note from the note's own Tag note action.
+        const rowA = container.querySelector<HTMLElement>('.mn-bubble-row[data-note-id="a"]')!;
+        expect(within(rowA).getByLabelText("Tag note")).toBeTruthy();
     });
 
     it("drops a tag filter when the last note with that tag disappears", async () => {

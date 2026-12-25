@@ -31,6 +31,15 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 
 function applyTransform(el: HTMLElement | null, body: BubbleBody): void {
     if (!el) return;
+    const active = body.dragging || body.x !== 0 || body.y !== 0;
+    // The spring writes the transform every frame; a CSS transition on it
+    // would lag the floaty follow and fight the drop glide. Only the resting
+    // transform (preview pushes, glow) eases.
+    if (active) {
+        el.style.transition = "none";
+    } else if (el.style.transition === "none") {
+        el.style.removeProperty("transition");
+    }
     if (body.x === 0 && body.y === 0) {
         el.style.transform = "";
         el.style.removeProperty("--mn-tilt");

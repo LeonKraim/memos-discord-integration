@@ -127,7 +127,9 @@ export function rowToNote(r: NoteRow): Note {
     return note;
 }
 
-export type NewNote = Pick<NoteRow, "id" | "content" | "tags" | "pinned" | "created_at" | "updated_at" | "sync_state">;
+export type NewNote = Pick<NoteRow, "id" | "content" | "tags" | "pinned" | "created_at" | "updated_at" | "sync_state"> & {
+    attachments?: NoteAttachment[];
+};
 
 export class StateDb {
     readonly path: string;
@@ -166,9 +168,18 @@ export class StateDb {
         this.db
             .prepare(
                 `INSERT INTO notes (id, content, tags, pinned, created_at, updated_at, sync_state, error, attachments)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, NULL, '[]')`,
+                 VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
             )
-            .run(n.id, n.content, JSON.stringify(n.tags), n.pinned ? 1 : 0, n.created_at, n.updated_at, n.sync_state);
+            .run(
+                n.id,
+                n.content,
+                JSON.stringify(n.tags),
+                n.pinned ? 1 : 0,
+                n.created_at,
+                n.updated_at,
+                n.sync_state,
+                JSON.stringify(n.attachments ?? []),
+            );
     }
 
     /** Persist a full note row (used by sync + edits). */

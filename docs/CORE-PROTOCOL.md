@@ -31,6 +31,13 @@ The core is a loopback HTTP service (`http://127.0.0.1:<port>`, default 5321). T
 | `retrySync` | — | `{ ok: true }` | Kicks a sync cycle. |
 | `getNotePositions` | — | `{ positions: NotePositions }` | Detached bubble coordinates from `state.db`. |
 | `saveNotePositions` | `{ positions }` | `{ ok: true, positions }` | Validated map (finite rounded coordinates, max 5000 entries). |
+| `beginAttachment` | `{ filename, type?, size? }` | `{ uploadId, attachment }` | Starts a staged upload in `<home>/uploads`; filename sanitized (max 1024 chars input, stored ≤200), MIME validated, declared size ≤ 10 MiB. Returns `local/<uploadId>`. |
+| `appendAttachment` | `{ uploadId, data }` | `{ uploadId, received, size }` | `data` is base64 of at most 44 KiB decoded (fits the 64 KiB RPC body cap); rejects invalid base64, over-declared size, >10 MiB, or finished uploads. |
+| `finishAttachment` | `{ uploadId }` | `{ attachment }` | Finalizes the staged file (`local/<uploadId>` with final size); idempotent. |
+| `cancelAttachment` | `{ uploadId }` | `{ ok: true }` | Deletes the staged files. |
+| `getAttachment` | `{ name }` | `{ attachment: { name, filename, type, size, content(base64) } }` | `local/<uploadId>` reads staged bytes; `attachments/<uid>` fetches from Memos with auth. |
+
+`createNote` accepts `attachments?: string[]` (upload ids returned by `beginAttachment`; max 10, deduplicated, each upload claimable by one note). Notes with attachments may have empty content. Sync uploads staged bytes to Memos via `POST /api/attachments` and swaps each `local/<uploadId>` entry for Memos' `attachments/<uid>`; unreferenced staged uploads are pruned after 24 h.
 
 ## Notes and validation
 

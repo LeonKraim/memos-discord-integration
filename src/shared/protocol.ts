@@ -10,6 +10,27 @@ export const MEMOS_DEFAULT_URL = "http://127.0.0.1:5230";
 export const MAX_NOTE_CHARS = 2000;
 export const MAX_NOTE_BYTES = 8000;
 export const UID_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,34}[a-zA-Z0-9])?$/;
+/** Largest single attachment (Discord's free upload limit). */
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_ATTACHMENTS_PER_NOTE = 10;
+/** Decoded bytes carried by one base64 appendAttachment chunk (fits under MAX_RPC_BODY_BYTES). */
+export const MAX_UPLOAD_CHUNK_BYTES = 44 * 1024;
+export const MAX_ATTACHMENT_FILENAME = 200;
+export const MAX_ATTACHMENT_TYPE = 100;
+/** Finished-but-unused staged uploads are pruned after this age. */
+export const UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Attachments that live only in the core's upload store until the note syncs to Memos. */
+export const LOCAL_ATTACHMENT_PREFIX = "local/";
+export const SERVER_ATTACHMENT_PREFIX = "attachments/";
+
+export function localAttachmentName(uploadId: string): string {
+    return LOCAL_ATTACHMENT_PREFIX + uploadId;
+}
+
+export function isLocalAttachmentName(name: unknown): boolean {
+    return typeof name === "string" && name.length > LOCAL_ATTACHMENT_PREFIX.length && name.startsWith(LOCAL_ATTACHMENT_PREFIX);
+}
 
 export type NoteSyncState = "synced" | "pending" | "error";
 
@@ -18,6 +39,50 @@ export interface NoteAttachment {
     filename: string;
     type: string;
     size: number;
+}
+
+export interface BeginAttachmentInput {
+    filename: string;
+    type?: string;
+    size?: number;
+}
+
+export interface BeginAttachmentResult {
+    uploadId: string;
+    attachment: NoteAttachment;
+}
+
+export interface AppendAttachmentInput {
+    uploadId: string;
+    /** Base64 of one chunk, at most MAX_UPLOAD_CHUNK_BYTES decoded bytes. */
+    data: string;
+}
+
+export interface UploadProgress {
+    uploadId: string;
+    received: number;
+    size: number;
+}
+
+export interface FinishAttachmentInput {
+    uploadId: string;
+}
+
+export interface CancelAttachmentInput {
+    uploadId: string;
+}
+
+export interface GetAttachmentInput {
+    name: string;
+}
+
+/** Attachment bytes encoded as base64 for the renderer. */
+export interface AttachmentData {
+    name: string;
+    filename: string;
+    type: string;
+    size: number;
+    content: string;
 }
 
 export interface Note {
@@ -138,6 +203,11 @@ export type ResultOf<M extends CoreMethod> =
     : M extends "retrySync" ? { ok: true }
     : M extends "getNotePositions" ? { positions: NotePositions }
     : M extends "saveNotePositions" ? { ok: true; positions: NotePositions }
+    : M extends "beginAttachment" ? BeginAttachmentResult
+    : M extends "appendAttachment" ? UploadProgress
+    : M extends "finishAttachment" ? { attachment: NoteAttachment }
+    : M extends "cancelAttachment" ? { ok: true }
+    : M extends "getAttachment" ? { attachment: AttachmentData }
     : never;
 
 export interface ListNotesInput {
@@ -148,6 +218,8 @@ export interface ListNotesInput {
 export interface CreateNoteInput {
     content: string;
     clientId?: string;
+    /** Upload ids returned by beginAttachment/finishAttachment, attached in order. */
+    attachments?: string[];
 }
 
 export interface UpdateNoteInput {
@@ -200,12 +272,18 @@ export type CoreMethod =
     | "tailLogs"
     | "retrySync"
     | "getNotePositions"
-    | "saveNotePositions";
+    | "saveNotePositions"
+    | "beginAttachment"
+    | "appendAttachment"
+    | "finishAttachment"
+    | "cancelAttachment"
+    | "getAttachment";
 
 export const CORE_METHODS: readonly CoreMethod[] = [
     "health", "status", "listNotes", "createNote", "updateNote", "deleteNote",
     "backupNow", "getSettings", "saveSettings", "tailLogs", "retrySync",
     "getNotePositions", "saveNotePositions",
+    "beginAttachment", "appendAttachment", "finishAttachment", "cancelAttachment", "getAttachment",
 ] as const;
 
 /** Bounds shared by core validation and the UI. */
@@ -242,10 +320,10 @@ export function utf8Bytes(s: string): number {
  * Normalize and validate note content.
  * Keeps text verbatim apart from trimming outer whitespace and removing NUL.
  */
-export function checkContent(raw: unknown): ContentCheck {
+export function checkContent(raw: unknown, opts: { allowEmpty?: boolean } = {}): ContentCheck {
     if (typeof raw !== "string") return { ok: false, error: "content must be a string" };
     const value = raw.replace(/\u0000/g, "").trim();
-    if (value.length === 0) return { ok: false, error: "Note cannot be empty" };
+    if (value.length === 0 && !opts.allowEmpty) return { ok: false, error: "Note cannot be empty" };
     if (value.length > MAX_NOTE_CHARS) {
         return { ok: false, error: `Note is too long (${value.length}/${MAX_NOTE_CHARS} characters)` };
     }
@@ -254,6 +332,96 @@ export function checkContent(raw: unknown): ContentCheck {
         return { ok: false, error: `Note is too large (${bytes}/${MAX_NOTE_BYTES} bytes)` };
     }
     return { ok: true, value };
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
+    webp: "image/webp", avif: "image/avif", bmp: "image/bmp", svg: "image/svg+xml",
+    mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime",
+    ogv: "video/ogg", mkv: "video/x-matroska",
+    mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", oga: "audio/ogg",
+    m4a: "audio/mp4", aac: "audio/aac", flac: "audio/flac", opus: "audio/ogg",
+    pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv",
+    json: "application/json", zip: "application/zip",
+};
+
+/** Best-effort MIME type from a filename extension (empty when unknown). */
+export function guessMimeType(filename: string, fallback = ""): string {
+    const m = /\.([a-zA-Z0-9]+)$/.exec(filename.trim());
+    if (!m) return fallback;
+    return MIME_BY_EXT[m[1].toLowerCase()] ?? fallback;
+}
+
+/** Strip path components and control characters; keep a displayable base name. */
+export function sanitizeAttachmentFilename(raw: string): string {
+    let name = raw.replace(/\\/g, "/");
+    const slash = name.lastIndexOf("/");
+    if (slash >= 0) name = name.slice(slash + 1);
+    name = name.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+    if (name === "." || name === "..") name = "";
+    if (name.length > MAX_ATTACHMENT_FILENAME) {
+        const dot = name.lastIndexOf(".");
+        const ext = dot > 0 && name.length - dot <= 16 ? name.slice(dot) : "";
+        name = name.slice(0, MAX_ATTACHMENT_FILENAME - ext.length) + ext;
+    }
+    return name || "file";
+}
+
+export interface TextCheck {
+    ok: boolean;
+    value?: string;
+    error?: string;
+}
+
+export function checkAttachmentFilename(raw: unknown): TextCheck {
+    if (typeof raw !== "string") return { ok: false, error: "filename must be a string" };
+    if (raw.length > 1024) return { ok: false, error: "filename is too long" };
+    return { ok: true, value: sanitizeAttachmentFilename(raw) };
+}
+
+export function checkAttachmentType(raw: unknown): TextCheck {
+    if (raw === undefined || raw === null) return { ok: true, value: "" };
+    if (typeof raw !== "string") return { ok: false, error: "type must be a string" };
+    const value = raw.trim().toLowerCase();
+    if (value === "") return { ok: true, value: "" };
+    if (value.length > MAX_ATTACHMENT_TYPE || !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(value)) {
+        return { ok: false, error: "type must be a MIME type like image/png" };
+    }
+    return { ok: true, value };
+}
+
+export function checkUploadId(raw: unknown): TextCheck {
+    if (!isUid(raw)) return { ok: false, error: "Invalid upload id" };
+    return { ok: true, value: raw };
+}
+
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** Validate a base64 string without decoding it; returns decoded byte length. */
+export function checkBase64(raw: unknown, maxBytes: number): { ok: boolean; bytes: number; error?: string } {
+    if (typeof raw !== "string") return { ok: false, bytes: 0, error: "data must be base64 text" };
+    if (raw.length === 0) return { ok: true, bytes: 0 };
+    if (raw.length % 4 !== 0 || !BASE64_RE.test(raw)) return { ok: false, bytes: 0, error: "data is not valid base64" };
+    const pad = raw.endsWith("==") ? 2 : raw.endsWith("=") ? 1 : 0;
+    const bytes = (raw.length / 4) * 3 - pad;
+    if (bytes > maxBytes) return { ok: false, bytes, error: `File chunk is too large (max ${maxBytes} bytes)` };
+    return { ok: true, bytes };
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+    let out = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+        out += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + step)));
+    }
+    return btoa(out);
+}
+
+export function base64ToBytes(text: string): Uint8Array {
+    const bin = atob(text);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
 }
 
 export const NOTE_POSITIONS_KV_KEY = "ui.notePositions";

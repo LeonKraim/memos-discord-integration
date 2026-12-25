@@ -206,3 +206,50 @@ export let showToast: ToastFn | undefined = undefined;
 export function setShowToastForTests(fn: ToastFn | undefined): void {
     showToast = fn;
 }
+
+// --- Vencord RestAPI (GIF picker) ---
+
+export interface RestApiRequest {
+    url: string;
+    query?: Record<string, string>;
+    body?: unknown;
+}
+
+export interface RestApiResponse {
+    status: number;
+    body: any;
+    headers?: Record<string, string>;
+}
+
+export type RestApiHandler = (req: RestApiRequest) => Promise<RestApiResponse> | RestApiResponse;
+
+let restApiHandler: RestApiHandler | undefined;
+let restApiCalls: RestApiRequest[] = [];
+
+/** Test seam: install a fake GIF provider handler. */
+export function setRestApiHandlerForTests(fn: RestApiHandler | undefined): void {
+    restApiHandler = fn;
+    restApiCalls = [];
+}
+
+export function getRestApiCallsForTests(): RestApiRequest[] {
+    return restApiCalls;
+}
+
+export const RestAPI = {
+    async get(req: RestApiRequest): Promise<RestApiResponse> {
+        restApiCalls.push({ url: req.url, query: req.query });
+        if (restApiHandler) return restApiHandler(req);
+        return { status: 200, body: { gifs: [], categories: [] } };
+    },
+};
+
+export const LocaleStore = {
+    locale: "en-US",
+};
+
+export const GIFPickerViewStore = {
+    getGifs(): any[] {
+        return [];
+    },
+};

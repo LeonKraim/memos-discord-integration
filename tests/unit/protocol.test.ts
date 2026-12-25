@@ -29,6 +29,7 @@ describe("protocol constants", () => {
             "health", "status", "listNotes", "createNote", "updateNote", "deleteNote",
             "backupNow", "getSettings", "saveSettings", "tailLogs", "retrySync",
             "getNotePositions", "saveNotePositions",
+            "beginAttachment", "appendAttachment", "finishAttachment", "cancelAttachment", "getAttachment",
         ]);
         expect(new Set(CORE_METHODS).size).toBe(CORE_METHODS.length);
         expect(LIMITS).toMatchObject({

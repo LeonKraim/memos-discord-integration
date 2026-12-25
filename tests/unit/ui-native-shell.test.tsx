@@ -85,17 +85,45 @@ describe("Discord-DM chrome: header and composer icons", () => {
         expect(screen.getByRole("region", { name: "Memos Notes settings" })).toBeTruthy();
     });
 
-    it("has the native composer buttons and explains unsupported actions", async () => {
-        await loaded();
-        for (const name of ["Attach files", "Send a gift", "Open GIF picker", "Open sticker picker", "Add Emoji", "Send note"]) {
+    it("has the native composer buttons and wires pickers, drawing, audio, and files", async () => {
+        const { container } = await loaded();
+        for (const name of [
+            "Attach files",
+            "Send a gift",
+            "Open GIF picker",
+            "Open sticker picker",
+            "Add Emoji",
+            "Open drawing editor",
+            "Record audio",
+            "Send note",
+        ]) {
             expect(screen.getByLabelText(name), name).toBeTruthy();
         }
-        fireEvent.click(screen.getByLabelText("Attach files"));
-        expect(screen.getByText("Attachments aren't part of Memos Notes.")).toBeTruthy();
+        const fileInput = screen.getByLabelText("Choose files to attach") as HTMLInputElement;
+        expect(fileInput.type).toBe("file");
+        expect(fileInput.multiple).toBe(true);
+        expect(container.querySelector(".mn-hidden-input")).toBe(fileInput);
+
+        // Gift is the one composer action still explained away.
+        fireEvent.click(screen.getByLabelText("Send a gift"));
+        expect(screen.getByText("Gifts aren't part of Memos Notes.")).toBeTruthy();
+        fireEvent.click(screen.getByLabelText("Dismiss message"));
+
+        // Pickers open real panels and toggle closed with their own buttons.
         fireEvent.click(screen.getByLabelText("Open GIF picker"));
-        expect(screen.getByText("GIFs aren't part of Memos Notes.")).toBeTruthy();
+        expect(screen.getByRole("dialog", { name: "GIF picker" })).toBeTruthy();
+        fireEvent.click(screen.getByLabelText("Open GIF picker"));
+        expect(screen.queryByRole("dialog", { name: "GIF picker" })).toBeNull();
+
+        fireEvent.click(screen.getByLabelText("Open sticker picker"));
+        expect(screen.getByRole("dialog", { name: "Sticker picker" })).toBeTruthy();
+        fireEvent.mouseDown(document.body);
+        expect(screen.queryByRole("dialog", { name: "Sticker picker" })).toBeNull();
+
         fireEvent.click(screen.getByLabelText("Add Emoji"));
-        expect(screen.getByText("Emoji aren't part of Memos Notes.")).toBeTruthy();
+        expect(screen.getByRole("dialog", { name: "Emoji picker" })).toBeTruthy();
+        fireEvent.click(screen.getByLabelText("Add Emoji"));
+        expect(screen.queryByRole("dialog", { name: "Emoji picker" })).toBeNull();
     });
 
     it("keeps the status subtitle available to assistive tech only", async () => {

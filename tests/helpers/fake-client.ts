@@ -4,15 +4,39 @@
  * exercised too.
  */
 import { createCoreClient, type CoreClient, type FolderPicker } from "../../src/userplugins/memosNotes/client";
+import {
+    MAX_ATTACHMENTS_PER_NOTE,
+    MAX_ATTACHMENT_BYTES,
+    MAX_UPLOAD_CHUNK_BYTES,
+    guessMimeType,
+    sanitizeAttachmentFilename,
+} from "../../src/shared/protocol";
 import type {
     BackupResult,
     CoreStatus,
     Note,
+    NoteAttachment,
     NotePositions,
     PublicSettings,
     SaveSettingsInput,
 } from "../../src/userplugins/memosNotes/types";
 import { extractTags, randomNoteId, sortNotes } from "../../src/userplugins/memosNotes/util";
+
+interface UploadRecord {
+    uploadId: string;
+    filename: string;
+    type: string;
+    size: number;
+    chunks: Uint8Array[];
+    bytes: Uint8Array;
+    finished: boolean;
+}
+
+interface ServerAttachmentRecord {
+    filename: string;
+    type: string;
+    bytes: Uint8Array;
+}
 
 export const DEFAULT_SETTINGS: PublicSettings = {
     memosUrl: "http://127.0.0.1:5230",
@@ -76,6 +100,9 @@ export class FakeCore {
     retryCount = 0;
     retryFailure: { code: string; message: string } | null = null;
     saveFailure: { code: string; message: string } | null = null;
+    uploads = new Map<string, UploadRecord>();
+    serverAttachments = new Map<string, ServerAttachmentRecord>();
+    private uploadSeq = 0;
     private failures = new Map<string, Failure>();
     private clock = Date.parse("2026-12-24T12:00:00.000Z");
     private backupSeq = 0;
@@ -142,16 +169,57 @@ export class FakeCore {
     /** Simulate the background sync finishing for all pending notes. */
     finishSync(): void {
         for (const n of this.notes.values()) {
-            if (n.syncState !== "synced") {
-                n.syncState = "synced";
-                delete n.error;
-            }
+            if (n.syncState === "synced") continue;
+            n.attachments = n.attachments.map(a => {
+                if (!a.name.startsWith("local/")) return a;
+                const uploadId = a.name.slice("local/".length);
+                const up = this.uploads.get(uploadId);
+                const serverUid = `srv-${uploadId}`;
+                if (up) {
+                    this.serverAttachments.set(serverUid, {
+                        filename: up.filename,
+                        type: up.type || guessMimeType(up.filename, "application/octet-stream"),
+                        bytes: up.bytes,
+                    });
+                }
+                return { ...a, name: `attachments/${serverUid}` };
+            });
+            n.syncState = "synced";
+            delete n.error;
         }
     }
 
     markNote(id: string, patch: Partial<Note>): void {
         const n = this.notes.get(id);
         if (n) Object.assign(n, patch);
+    }
+
+    /** Register a finished local upload ready to be attached (test helper). */
+    addUploadedAttachment(filename: string, type: string, bytes: Uint8Array | string | number[]): { uploadId: string; attachment: NoteAttachment } {
+        const uploadId = `up-${++this.uploadSeq}`;
+        const data = typeof bytes === "string"
+            ? new Uint8Array([...bytes].map(c => c.charCodeAt(0)))
+            : bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        const mime = type || guessMimeType(filename, "application/octet-stream");
+        const name = sanitizeAttachmentFilename(filename);
+        this.uploads.set(uploadId, {
+            uploadId,
+            filename: name,
+            type: mime,
+            size: data.length,
+            chunks: [],
+            bytes: data,
+            finished: true,
+        });
+        return { uploadId, attachment: { name: `local/${uploadId}`, filename: name, type: mime, size: data.length } };
+    }
+
+    /** Register a server-side attachment under attachments/<uid> (test helper). */
+    addServerAttachment(uid: string, filename: string, type: string, bytes: Uint8Array | string | number[]): void {
+        const data = typeof bytes === "string"
+            ? new Uint8Array([...bytes].map(c => c.charCodeAt(0)))
+            : bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        this.serverAttachments.set(uid, { filename, type, bytes: data });
     }
 
     externalAdd(input: Partial<Note> & { content: string; id?: string }): Note {
@@ -226,9 +294,39 @@ export class FakeCore {
             }
             case "createNote": {
                 const content = typeof p.content === "string" ? p.content : "";
-                if (!content.trim()) return this.err("invalid_input", "Note cannot be empty");
+                if (p.attachments !== undefined && !Array.isArray(p.attachments)) {
+                    return this.err("invalid_input", "attachments must be an array");
+                }
+                const uploadIds = Array.isArray(p.attachments)
+                    ? p.attachments.filter((x): x is string => typeof x === "string")
+                    : [];
+                if (uploadIds.length !== (Array.isArray(p.attachments) ? p.attachments.length : 0)) {
+                    return this.err("invalid_input", "Invalid attachment upload id");
+                }
+                if (uploadIds.length > MAX_ATTACHMENTS_PER_NOTE) {
+                    return this.err("invalid_input", `Too many attachments (max ${MAX_ATTACHMENTS_PER_NOTE})`);
+                }
+                if (!content.trim() && uploadIds.length === 0) return this.err("invalid_input", "Note cannot be empty");
                 if (typeof p.clientId === "string" && this.notes.has(p.clientId)) {
                     return this.ok({ note: this.notes.get(p.clientId) });
+                }
+                const claimed = new Set<string>();
+                for (const n of this.notes.values()) {
+                    for (const a of n.attachments) {
+                        if (a.name.startsWith("local/")) claimed.add(a.name.slice("local/".length));
+                    }
+                }
+                const attachments: NoteAttachment[] = [];
+                for (const id of uploadIds) {
+                    const up = this.uploads.get(id);
+                    if (!up || !up.finished) return this.err("invalid_input", "Attachment upload was not found (upload it first)");
+                    if (claimed.has(id)) return this.err("invalid_input", "Attachment is already attached to another note");
+                    attachments.push({
+                        name: `local/${id}`,
+                        filename: up.filename,
+                        type: up.type || guessMimeType(up.filename, "application/octet-stream"),
+                        size: up.bytes.length,
+                    });
                 }
                 const now = this.nextIso();
                 const note: Note = {
@@ -239,7 +337,7 @@ export class FakeCore {
                     createdAt: now,
                     updatedAt: now,
                     syncState: "pending",
-                    attachments: [],
+                    attachments,
                 };
                 this.notes.set(note.id, note);
                 return this.ok({ note });
@@ -360,6 +458,102 @@ export class FakeCore {
                 }
                 this.positions = next;
                 return this.ok({ ok: true, positions: next });
+            }
+            case "beginAttachment": {
+                if (typeof p.filename !== "string" || !p.filename.trim()) {
+                    return this.err("invalid_input", "filename must be a string");
+                }
+                let size = 0;
+                if (p.size !== undefined) {
+                    if (typeof p.size !== "number" || !Number.isFinite(p.size) || p.size < 0) {
+                        return this.err("invalid_input", "size must be a non-negative number");
+                    }
+                    if (p.size > MAX_ATTACHMENT_BYTES) return this.err("invalid_input", "File is too large (max 10 MB)");
+                    size = Math.floor(p.size);
+                }
+                const uploadId = `up-${++this.uploadSeq}`;
+                const filename = sanitizeAttachmentFilename(p.filename);
+                const type = typeof p.type === "string" ? p.type.trim().toLowerCase() : "";
+                this.uploads.set(uploadId, { uploadId, filename, type, size, chunks: [], bytes: new Uint8Array(0), finished: false });
+                return this.ok({
+                    uploadId,
+                    attachment: { name: `local/${uploadId}`, filename, type, size },
+                });
+            }
+            case "appendAttachment": {
+                const uploadId = typeof p.uploadId === "string" ? p.uploadId : "";
+                const up = this.uploads.get(uploadId);
+                if (!up) return this.err("not_found", "Upload not found");
+                if (up.finished) return this.err("invalid_input", "Upload is already finished");
+                if (typeof p.data !== "string") return this.err("invalid_input", "data must be base64 text");
+                const chunk = Buffer.from(p.data, "base64");
+                if (chunk.length > MAX_UPLOAD_CHUNK_BYTES) return this.err("invalid_input", "File chunk is too large");
+                const received = up.chunks.reduce((n, c) => n + c.length, 0) + chunk.length;
+                const limit = up.size > 0 && up.size <= MAX_ATTACHMENT_BYTES ? up.size : MAX_ATTACHMENT_BYTES;
+                if (received > MAX_ATTACHMENT_BYTES) return this.err("invalid_input", "File is too large (max 10 MB)");
+                if (received > limit) return this.err("invalid_input", "File is larger than its declared size");
+                up.chunks.push(new Uint8Array(chunk));
+                return this.ok({ uploadId, received, size: up.size || received });
+            }
+            case "finishAttachment": {
+                const uploadId = typeof p.uploadId === "string" ? p.uploadId : "";
+                const up = this.uploads.get(uploadId);
+                if (!up) return this.err("not_found", "Upload not found");
+                if (!up.finished) {
+                    const total = up.chunks.reduce((n, c) => n + c.length, 0);
+                    const merged = new Uint8Array(total);
+                    let off = 0;
+                    for (const c of up.chunks) { merged.set(c, off); off += c.length; }
+                    up.bytes = merged;
+                    up.size = total;
+                    up.finished = true;
+                }
+                return this.ok({
+                    attachment: {
+                        name: `local/${uploadId}`,
+                        filename: up.filename,
+                        type: up.type || guessMimeType(up.filename, "application/octet-stream"),
+                        size: up.bytes.length,
+                    },
+                });
+            }
+            case "cancelAttachment": {
+                const uploadId = typeof p.uploadId === "string" ? p.uploadId : "";
+                if (!this.uploads.has(uploadId)) return this.err("not_found", "Upload not found");
+                this.uploads.delete(uploadId);
+                return this.ok({ ok: true });
+            }
+            case "getAttachment": {
+                const name = typeof p.name === "string" ? p.name : "";
+                if (name.startsWith("local/")) {
+                    const uploadId = name.slice("local/".length);
+                    const up = this.uploads.get(uploadId);
+                    if (!up || !up.finished) return this.err("not_found", "Attachment not found");
+                    return this.ok({
+                        attachment: {
+                            name,
+                            filename: up.filename,
+                            type: up.type || guessMimeType(up.filename, "application/octet-stream"),
+                            size: up.bytes.length,
+                            content: Buffer.from(up.bytes).toString("base64"),
+                        },
+                    });
+                }
+                if (name.startsWith("attachments/")) {
+                    const uid = name.slice("attachments/".length);
+                    const rec = this.serverAttachments.get(uid);
+                    if (!rec) return this.err("not_found", "Attachment not found");
+                    return this.ok({
+                        attachment: {
+                            name,
+                            filename: rec.filename,
+                            type: rec.type || guessMimeType(rec.filename, "application/octet-stream"),
+                            size: rec.bytes.length,
+                            content: Buffer.from(rec.bytes).toString("base64"),
+                        },
+                    });
+                }
+                return this.err("invalid_input", "Invalid attachment name");
             }
             default:
                 return this.err("invalid_input", `Unknown method: ${method}`);

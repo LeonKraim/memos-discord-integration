@@ -331,3 +331,157 @@ export function SmileIcon(p: IconProps) {
         </Svg>
     );
 }
+
+export function MicIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <rect x="9" y="2" width="6" height="12" rx="3" />
+            <path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8" />
+        </Svg>
+    );
+}
+
+export function StopIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+        </Svg>
+    );
+}
+
+export function BrushIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M9.5 14.5 18 6a2.1 2.1 0 0 1 3 3l-8.5 8.5" />
+            <path d="M9.5 14.5c-2 0-3.5 1.5-3.5 3.5 0 1.2-.5 2-2 3 4 1 8-.5 8-4.5" />
+        </Svg>
+    );
+}
+
+export function DownloadIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M12 3v12M7 10l5 5 5-5M4 20h16" />
+        </Svg>
+    );
+}
+
+export function FileIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z" />
+            <path d="M14 3v5h5" />
+        </Svg>
+    );
+}
+
+export function CursorIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M5 3l6 16 2.5-6.5L20 10Z" />
+        </Svg>
+    );
+}
+
+export function EraserIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M4 16 12 8l6 6-4 4H8Z" />
+            <path d="M10 22h10" />
+        </Svg>
+    );
+}
+
+export function SquareIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <rect x="4" y="4" width="16" height="16" rx="2" />
+        </Svg>
+    );
+}
+
+export function CircleIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <circle cx="12" cy="12" r="8" />
+        </Svg>
+    );
+}
+
+export function ArrowIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M5 19 19 5M19 5h-8M19 5v8" />
+        </Svg>
+    );
+}
+
+export function TextIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M5 6V4h14v2M12 4v16M9 20h6" />
+        </Svg>
+    );
+}
+
+export function UndoIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M9 14 4 9l5-5" />
+            <path d="M4 9h11a5 5 0 0 1 0 10h-3" />
+        </Svg>
+    );
+}
+
+export function RedoIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="m15 14 5-5-5-5" />
+            <path d="M20 9H9a5 5 0 0 0 0 10h3" />
+        </Svg>
+    );
+}
+
+export function ZoomInIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5M11 8v6M8 11h6" />
+        </Svg>
+    );
+}
+
+export function ZoomOutIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5M8 11h6" />
+        </Svg>
+    );
+}
+
+export function FitIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+        </Svg>
+    );
+}
+
+export function HandIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <path d="M8 12V5a1.5 1.5 0 0 1 3 0v6M11 11V4a1.5 1.5 0 0 1 3 0v7M14 11V6a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-7 7h-1a6 6 0 0 1-5-3l-2-4a1.5 1.5 0 0 1 2.5-1.5L8 15" />
+        </Svg>
+    );
+}
+
+export function ImagePlusIcon(p: IconProps) {
+    return (
+        <Svg {...p}>
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <circle cx="8.5" cy="9.5" r="1.5" />
+            <path d="m21 15-4.5-4.5L7 20M17 6v4M15 8h4" />
+        </Svg>
+    );
+}

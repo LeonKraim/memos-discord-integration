@@ -6,6 +6,14 @@
 import type { NoteAttachment } from "../../src/shared/protocol.ts";
 import { extractTags } from "../../src/shared/tags.ts";
 
+export interface FakeAttachmentFile {
+    uid: string;
+    memoUid: string;
+    filename: string;
+    type: string;
+    bytes: Uint8Array;
+}
+
 export interface FakeMemo {
     uid: string;
     name: string;
@@ -72,6 +80,7 @@ export class FakeMemos {
     pats = new Map<string, { username: string; description: string }>();
     sessions = new Map<string, string>();
     memos = new Map<string, FakeMemo>();
+    attachments = new Map<string, FakeAttachmentFile>();
     requests: Array<{ method: string; path: string; hasAuth: boolean }> = [];
     faults: FaultRule[] = [];
     tagParser: (content: string) => string[];
@@ -182,6 +191,24 @@ export class FakeMemos {
         return [...this.memos.values()].filter(m => m.creator === creator);
     }
 
+    /** Directly add an attachment to a memo (remote-side mutation). */
+    addAttachmentDirect(memoUid: string, input: { filename: string; type: string; bytes: Uint8Array | Buffer | string }): FakeAttachmentFile | null {
+        const memo = this.memos.get(memoUid);
+        if (!memo) return null;
+        const attUid = `att-${++this.counter}`;
+        const bytes = typeof input.bytes === "string"
+            ? Buffer.from(input.bytes, "base64")
+            : Buffer.from(input.bytes);
+        const file: FakeAttachmentFile = { uid: attUid, memoUid, filename: input.filename, type: input.type, bytes };
+        this.attachments.set(attUid, file);
+        memo.attachments.push({ name: `attachments/${attUid}`, filename: input.filename, type: input.type, size: bytes.length });
+        return file;
+    }
+
+    attachmentsFor(memoUid: string): FakeAttachmentFile[] {
+        return [...this.attachments.values()].filter(a => a.memoUid === memoUid);
+    }
+
     // ---------------------------------------------------------- request handling
 
     private authOwner(init?: RequestInit): string | null {
@@ -278,6 +305,53 @@ export class FakeMemos {
                 return json(200, { token, description: body.description ?? "", expiresAt: null });
             }
 
+            // --- Attachments (auth required)
+            if (method === "POST" && url.pathname === "/api/attachments") {
+                const owner = this.authOwner(init);
+                if (!owner) return json(401, { code: 16, message: "unauthenticated" });
+                const memoRef = typeof body.memo === "string" ? body.memo : "";
+                const memoUid = memoRef.startsWith("memos/") ? memoRef.slice("memos/".length) : memoRef;
+                const memo = this.memos.get(memoUid);
+                if (!memo) return json(404, { code: 5, message: "memo not found" });
+                if (memo.creator !== `users/${owner}`) return json(403, { code: 7, message: "permission denied" });
+                const filename = typeof body.filename === "string" ? body.filename : "";
+                if (!filename.trim()) return json(400, { code: 3, message: "filename is required" });
+                if (typeof body.content !== "string") return json(400, { code: 3, message: "content is required" });
+                const bytes = Buffer.from(body.content, "base64");
+                const attUid = `att-${++this.counter}`;
+                const type = typeof body.type === "string" && body.type
+                    ? body.type
+                    : (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 ? "image/png" : "application/octet-stream");
+                const createTime = this.tick();
+                this.attachments.set(attUid, { uid: attUid, memoUid, filename, type, bytes });
+                memo.attachments.push({ name: `attachments/${attUid}`, filename, type, size: bytes.length });
+                return json(200, {
+                    name: `attachments/${attUid}`,
+                    creator: `users/${owner}`,
+                    filename,
+                    type,
+                    content: "",
+                    externalLink: "",
+                    size: String(bytes.length),
+                    createTime,
+                });
+            }
+
+            const fileMatch = /^\/file\/attachments\/([^/]+)$/.exec(url.pathname);
+            if (method === "GET" && fileMatch) {
+                const owner = this.authOwner(init);
+                if (!owner) return json(401, { code: 16, message: "unauthenticated" });
+                const uid = decodeURIComponent(fileMatch[1]);
+                const file = this.attachments.get(uid);
+                if (!file) return json(404, { code: 5, message: "attachment not found" });
+                const memo = this.memos.get(file.memoUid);
+                if (memo && memo.creator !== `users/${owner}`) return json(403, { code: 7, message: "permission denied" });
+                return new Response(new Uint8Array(file.bytes), {
+                    status: 200,
+                    headers: { "Content-Type": file.type || "application/octet-stream" },
+                });
+            }
+
             // Everything below requires auth.
             if (url.pathname.startsWith("/api/memos")) {
                 const owner = this.authOwner(init);
@@ -288,7 +362,6 @@ export class FakeMemos {
                     const uid = memoId || `gen-${++this.counter}`;
                     if (this.memos.has(uid)) return json(409, { code: 6, message: "memo already exists" });
                     const content = typeof body.content === "string" ? body.content : "";
-                    if (!content.trim()) return json(400, { code: 3, message: "content is required" });
                     const now = this.tick();
                     const memo: FakeMemo = {
                         uid,

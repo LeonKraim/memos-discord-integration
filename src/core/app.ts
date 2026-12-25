@@ -8,19 +8,35 @@ import {
     CORE_METHODS,
     CORE_VERSION,
     LIMITS,
+    LOCAL_ATTACHMENT_PREFIX,
+    MAX_ATTACHMENTS_PER_NOTE,
+    MAX_ATTACHMENT_BYTES,
+    MAX_UPLOAD_CHUNK_BYTES,
     NOTE_POSITIONS_KV_KEY,
+    SERVER_ATTACHMENT_PREFIX,
+    base64ToBytes,
+    checkAttachmentFilename,
+    checkAttachmentType,
+    checkBase64,
     checkContent,
     checkNotePositions,
+    checkUploadId,
     errorMessage,
+    guessMimeType,
+    isLocalAttachmentName,
     isUid,
     randomUid,
+    type AttachmentData,
     type BackupResult,
     type BackupStatus,
+    type BeginAttachmentResult,
     type CoreMethod,
     type CoreStatus,
     type MemosStatus,
     type Note,
+    type NoteAttachment,
     type PublicSettings,
+    type UploadProgress,
 } from "../shared/protocol.ts";
 import { extractTags } from "../shared/tags.ts";
 import { filterNotes, sortConversation } from "../shared/notes.ts";
@@ -33,12 +49,13 @@ import {
 import { applyConfigPatch, defaultConfig, loadConfig, saveConfig, type CoreConfig } from "./config.ts";
 import { invalidInput, notFound, UserError } from "./errors.ts";
 import { initLogger, log, tailLogs as readLogTail } from "./logger.ts";
-import { checkMemosVersion, MemosClient, MemosApiError, type MemosProfile } from "./memos-client.ts";
+import { checkMemosVersion, MemosClient, MemosApiError, MemosNetworkError, type MemosProfile } from "./memos-client.ts";
 import { MemosSupervisor, type ProbeResult, type SupervisorOptions } from "./memos-supervisor.ts";
 import { NotesSync, type SyncReport } from "./notes-service.ts";
 import type { AppPaths } from "./paths.ts";
 import { rowToNote, StateDb } from "./state-db.ts";
 import { loadOrCreateToken } from "./token.ts";
+import { UploadStore } from "./uploads.ts";
 
 export interface CoreAppOptions {
     fetchImpl?: typeof fetch;
@@ -65,6 +82,7 @@ export class CoreApp {
     configError: string | null = null;
     private readonly opts: CoreAppOptions;
     private readonly db: StateDb;
+    private readonly uploads: UploadStore;
     private readonly supervisor: MemosSupervisor;
     private readonly sync: NotesSync;
     private readonly scheduler: BackupScheduler;
@@ -92,6 +110,9 @@ export class CoreApp {
         this.config = cfg;
         this.token = loadOrCreateToken(paths.tokenFile);
         this.db = new StateDb(paths.stateDb);
+        this.uploads = new UploadStore(paths.uploadsDir, {
+            now: opts.now ? () => opts.now!().getTime() : undefined,
+        });
         this.supervisor = new MemosSupervisor(
             () => ({
                 memosUrl: this.config.memosUrl,
@@ -109,6 +130,7 @@ export class CoreApp {
             onReport: r => this.recordSyncReport(r),
             timers: { enabled: opts.startTimers !== false },
             now: opts.now,
+            uploads: this.uploads,
         });
         this.scheduler = new BackupScheduler({
             getConfig: () => ({
@@ -133,6 +155,10 @@ export class CoreApp {
         log("info", `Memos Notes core v${CORE_VERSION} starting (home: ${this.paths.home}, port: ${this.config.port})`);
         this.sync.startPeriodic();
         this.scheduler.start();
+        try {
+            this.uploads.ensureDir();
+            void this.uploads.cleanup(this.sync.referencedUploadIds()).catch(() => {});
+        } catch { /* staging dir is created on demand */ }
         this.sync.kick();
     }
 
@@ -363,9 +389,21 @@ export class CoreApp {
 
     // ---------------------------------------------------------------- notes
 
-    private createNote(params: unknown): { note: Note } {
+    private async createNote(params: unknown): Promise<{ note: Note }> {
         const p = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
-        const checked = checkContent(p.content);
+        const uploadIds: string[] = [];
+        if (p.attachments !== undefined) {
+            if (!Array.isArray(p.attachments)) throw invalidInput("attachments must be an array");
+            if (p.attachments.length > MAX_ATTACHMENTS_PER_NOTE) {
+                throw invalidInput(`Too many attachments (max ${MAX_ATTACHMENTS_PER_NOTE})`);
+            }
+            for (const raw of p.attachments) {
+                const checkedId = checkUploadId(raw);
+                if (!checkedId.ok || !checkedId.value) throw invalidInput(checkedId.error ?? "Invalid attachment upload id");
+                if (!uploadIds.includes(checkedId.value)) uploadIds.push(checkedId.value);
+            }
+        }
+        const checked = checkContent(p.content, { allowEmpty: uploadIds.length > 0 });
         if (!checked.ok || checked.value === undefined) throw invalidInput(checked.error ?? "Invalid note content");
         const content = checked.value;
         let id = isUid(p.clientId) ? p.clientId : randomUid();
@@ -374,6 +412,24 @@ export class CoreApp {
             return { note: rowToNote(existing) };
         }
         if (existing && existing.deleted) id = randomUid(); // never reuse a tombstoned id
+
+        // Resolve staged uploads before touching the DB. An upload already
+        // referenced by another note cannot be attached twice.
+        const claimed = new Set<string>();
+        for (const row of this.db.listNoteRows(true)) {
+            if (row.deleted) continue;
+            for (const a of row.attachments) {
+                if (isLocalAttachmentName(a.name)) claimed.add(a.name.slice(LOCAL_ATTACHMENT_PREFIX.length));
+            }
+        }
+        const attachments: NoteAttachment[] = [];
+        for (const uploadId of uploadIds) {
+            if (claimed.has(uploadId)) throw invalidInput("Attachment is already attached to another note");
+            const stored = await this.uploads.read(uploadId);
+            if (!stored) throw invalidInput("Attachment upload was not found (upload it first)");
+            attachments.push(stored.attachment);
+        }
+
         const now = this.nowIso();
         this.db.insertNote({
             id,
@@ -383,11 +439,114 @@ export class CoreApp {
             created_at: now,
             updated_at: now,
             sync_state: "pending",
+            attachments,
         });
         const row = this.db.getNoteRow(id);
         if (!row) throw new UserError("internal", "Failed to store note");
         this.sync.kick();
         return { note: rowToNote(row) };
+    }
+
+    // ---------------------------------------------------------------- attachments
+
+    private async beginAttachment(params: unknown): Promise<BeginAttachmentResult> {
+        const p = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+        const fn = checkAttachmentFilename(p.filename);
+        if (!fn.ok || !fn.value) throw invalidInput(fn.error ?? "Invalid filename");
+        const ty = checkAttachmentType(p.type);
+        if (!ty.ok || ty.value === undefined) throw invalidInput(ty.error ?? "Invalid attachment type");
+        let size = 0;
+        if (p.size !== undefined) {
+            if (typeof p.size !== "number" || !Number.isFinite(p.size) || p.size < 0) {
+                throw invalidInput("size must be a non-negative number");
+            }
+            if (p.size > MAX_ATTACHMENT_BYTES) throw invalidInput("File is too large (max 10 MB)");
+            size = Math.floor(p.size);
+        }
+        return this.uploads.begin({ filename: fn.value, type: ty.value, size });
+    }
+
+    private async appendAttachment(params: unknown): Promise<UploadProgress> {
+        const p = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+        const checkedId = checkUploadId(p.uploadId);
+        if (!checkedId.ok || !checkedId.value) throw invalidInput(checkedId.error ?? "Invalid upload id");
+        const chunk = checkBase64(p.data, MAX_UPLOAD_CHUNK_BYTES);
+        if (!chunk.ok) throw invalidInput(chunk.error ?? "Invalid attachment data");
+        if (chunk.bytes === 0 && p.data !== "") throw invalidInput("Invalid attachment data");
+        return this.uploads.append(checkedId.value, base64ToBytes(p.data as string));
+    }
+
+    private async finishAttachment(params: unknown): Promise<{ attachment: NoteAttachment }> {
+        const p = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+        const checkedId = checkUploadId(p.uploadId);
+        if (!checkedId.ok || !checkedId.value) throw invalidInput(checkedId.error ?? "Invalid upload id");
+        return { attachment: await this.uploads.finish(checkedId.value) };
+    }
+
+    private async cancelAttachment(params: unknown): Promise<{ ok: true }> {
+        const p = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+        const checkedId = checkUploadId(p.uploadId);
+        if (!checkedId.ok || !checkedId.value) throw invalidInput(checkedId.error ?? "Invalid upload id");
+        await this.uploads.cancel(checkedId.value);
+        return { ok: true };
+    }
+
+    private async getAttachment(params: unknown): Promise<{ attachment: AttachmentData }> {
+        const p = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+        if (typeof p.name !== "string" || !p.name) throw invalidInput("Invalid attachment name");
+        const name = p.name;
+        if (isLocalAttachmentName(name)) {
+            const uploadId = name.slice(LOCAL_ATTACHMENT_PREFIX.length);
+            if (!isUid(uploadId)) throw invalidInput("Invalid attachment name");
+            const stored = await this.uploads.read(uploadId);
+            if (!stored) throw notFound("Attachment not found");
+            const a = stored.attachment;
+            return {
+                attachment: {
+                    name: a.name,
+                    filename: a.filename,
+                    type: a.type || guessMimeType(a.filename),
+                    size: stored.bytes.length,
+                    content: stored.bytes.toString("base64"),
+                },
+            };
+        }
+        if (name.startsWith(SERVER_ATTACHMENT_PREFIX)) {
+            const uid = name.slice(SERVER_ATTACHMENT_PREFIX.length);
+            if (!isUid(uid)) throw invalidInput("Invalid attachment name");
+            let meta: NoteAttachment | undefined;
+            for (const row of this.db.listNoteRows(true)) {
+                const hit = row.attachments.find(a => a.name === name);
+                if (hit) { meta = hit; break; }
+            }
+            try {
+                await this.ensureReady();
+            } catch (e) {
+                throw new UserError("memos_unavailable", errorMessage(e));
+            }
+            const client = this.makeClient();
+            try {
+                const file = await client.getAttachmentFile(uid);
+                const type = (meta?.type && meta.type !== "application/octet-stream" ? meta.type : file.contentType)
+                    || guessMimeType(meta?.filename ?? "", "application/octet-stream");
+                return {
+                    attachment: {
+                        name,
+                        filename: meta?.filename ?? uid,
+                        type,
+                        size: file.bytes.length,
+                        content: file.bytes.toString("base64"),
+                    },
+                };
+            } catch (e) {
+                if (MemosClient.isNotFound(e)) throw notFound("Attachment not found");
+                if (e instanceof MemosApiError || e instanceof MemosNetworkError) {
+                    throw new UserError("memos_unavailable", errorMessage(e));
+                }
+                throw e;
+            }
+        }
+        throw invalidInput("Invalid attachment name");
     }
 
     private updateNote(params: unknown): { note: Note } {
@@ -575,6 +734,16 @@ export class CoreApp {
                 this.db.setJsonKv(NOTE_POSITIONS_KV_KEY, checked.value);
                 return { ok: true, positions: checked.value };
             }
+            case "beginAttachment":
+                return this.beginAttachment(params);
+            case "appendAttachment":
+                return this.appendAttachment(params);
+            case "finishAttachment":
+                return this.finishAttachment(params);
+            case "cancelAttachment":
+                return this.cancelAttachment(params);
+            case "getAttachment":
+                return this.getAttachment(params);
         }
     }
 

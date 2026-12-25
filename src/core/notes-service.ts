@@ -9,10 +9,45 @@
  * - Pull reconciles external Memos edits: one-sided changes are adopted,
  *   two-sided conflicts keep the local text (and push it).
  */
-import { randomUid, type Note } from "../shared/protocol.ts";
+import {
+    LOCAL_ATTACHMENT_PREFIX,
+    guessMimeType,
+    isLocalAttachmentName,
+    randomUid,
+    type Note,
+    type NoteAttachment,
+} from "../shared/protocol.ts";
 import { MemosApiError, MemosClient, MemosNetworkError, type MemosMemo } from "./memos-client.ts";
 import { log } from "./logger.ts";
 import type { NoteRow, StateDb } from "./state-db.ts";
+import type { UploadStore } from "./uploads.ts";
+
+/** Server attachments replace matching entries; staged local uploads are kept. */
+export function mergeAttachments(server: NoteAttachment[], local: NoteAttachment[]): NoteAttachment[] {
+    const pending = local.filter(a => isLocalAttachmentName(a.name));
+    const byName = new Map(server.map(a => [a.name, a] as const));
+    const out: NoteAttachment[] = [];
+    for (const a of local) {
+        if (isLocalAttachmentName(a.name)) {
+            if (!byName.has(a.name)) out.push(a);
+        } else if (byName.has(a.name)) {
+            out.push(byName.get(a.name)!);
+            byName.delete(a.name);
+        }
+    }
+    for (const a of server) {
+        if (byName.has(a.name)) {
+            out.push(a);
+            byName.delete(a.name);
+        }
+    }
+    return out;
+}
+
+export function localUploadOf(a: NoteAttachment): string | null {
+    if (!isLocalAttachmentName(a.name)) return null;
+    return a.name.slice(LOCAL_ATTACHMENT_PREFIX.length);
+}
 
 export interface SyncReport {
     ok: boolean;
@@ -32,6 +67,8 @@ export interface NotesSyncDeps {
     onReport?: (report: SyncReport) => void;
     timers?: { enabled: boolean; retryBaseMs?: number; retryMaxMs?: number; periodicMs?: number };
     now?: () => Date;
+    /** Staging store for local attachment uploads. */
+    uploads?: UploadStore;
 }
 
 class AbortSync extends Error {}
@@ -179,8 +216,32 @@ export class NotesSync {
             r.server_content === null ||
             r.sync_state !== "synced" ||
             r.server_content !== r.content ||
-            (r.server_pinned ?? false) !== r.pinned
+            (r.server_pinned ?? false) !== r.pinned ||
+            r.attachments.some(a => isLocalAttachmentName(a.name))
         );
+    }
+
+    /** Upload ids still referenced by notes in state.db (kept by upload cleanup). */
+    referencedUploadIds(): Set<string> {
+        const ids = new Set<string>();
+        for (const r of this.deps.db.listNoteRows(true)) {
+            for (const a of r.attachments) {
+                const id = localUploadOf(a);
+                if (id) ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    private async discardLocalAttachments(atts: NoteAttachment[]): Promise<void> {
+        const uploads = this.deps.uploads;
+        if (!uploads) return;
+        const ids: string[] = [];
+        for (const a of atts) {
+            const id = localUploadOf(a);
+            if (id) ids.push(id);
+        }
+        if (ids.length > 0) await uploads.discard(ids);
     }
 
     private markOutboxError(message: string): void {
@@ -228,13 +289,15 @@ export class NotesSync {
         if (!cur) return;
         const now = this.nowIso();
         const dirty = cur.content !== memo.content || cur.pinned !== memo.pinned;
+        const merged = mergeAttachments(memo.attachments, cur.attachments);
+        const hasLocal = merged.some(a => isLocalAttachmentName(a.name));
         const next: NoteRow = {
             ...cur,
             server_content: memo.content,
             server_pinned: memo.pinned,
             server_tags: memo.tags,
             synced_at: now,
-            attachments: memo.attachments.length > 0 ? memo.attachments : cur.attachments,
+            attachments: merged,
             error: null,
         };
         // A note created locally and never edited has identical created/updated
@@ -242,7 +305,7 @@ export class NotesSync {
         // so clock skew can't make a brand-new note look edited.
         const untouchedLocally = cur.updated_at === cur.created_at;
         if (memo.createTime) next.created_at = memo.createTime;
-        if (!dirty) {
+        if (!dirty && !hasLocal) {
             next.content = memo.content;
             next.pinned = memo.pinned;
             next.tags = memo.tags;
@@ -259,6 +322,7 @@ export class NotesSync {
         } else {
             next.sync_state = "pending";
         }
+        if (hasLocal) next.sync_state = "pending";
         db.putNote(next);
     }
 
@@ -303,6 +367,7 @@ export class NotesSync {
                 try {
                     await client.deleteMemo(row.id);
                     db.hardDelete(row.id);
+                    await this.discardLocalAttachments(row.attachments);
                     report.pushed++;
                 } catch (e) {
                     if (e instanceof MemosApiError && MemosClient.isAuthError(e)) throw new AbortSync(AUTH_HINT);
@@ -380,6 +445,55 @@ export class NotesSync {
                             throw e;
                         }
                     }
+                    // Upload staged attachment bytes one at a time, swapping each
+                    // local/<uploadId> entry for the server's attachments/<uid>.
+                    row = db.getNoteRow(row.id);
+                    if (!row || row.deleted) continue;
+                    const pendingLocal = row.attachments.filter(a => isLocalAttachmentName(a.name));
+                    if (pendingLocal.length > 0) {
+                        const uploads = this.deps.uploads;
+                        if (!uploads) throw new MemosApiError(500, undefined, "Attachment upload storage is not available");
+                        for (const local of pendingLocal) {
+                            const uploadId = localUploadOf(local);
+                            if (!uploadId) continue;
+                            const fresh = db.getNoteRow(row.id);
+                            if (!fresh || fresh.deleted) break;
+                            if (!fresh.attachments.some(a => a.name === local.name)) continue;
+                            const stored = await uploads.read(uploadId);
+                            if (!stored) {
+                                throw new MemosApiError(500, undefined, `Attachment "${local.filename}" is missing from the upload store`);
+                            }
+                            const type = stored.attachment.type || local.type || guessMimeType(local.filename);
+                            const serverAtt = await client.createAttachment({
+                                memoUid: row.id,
+                                filename: stored.attachment.filename || local.filename,
+                                type,
+                                content: stored.bytes.toString("base64"),
+                            });
+                            const latest = db.getNoteRow(row.id);
+                            if (!latest || latest.deleted) break;
+                            db.putNote({
+                                ...latest,
+                                attachments: latest.attachments.map(a => (a.name === local.name ? serverAtt : a)),
+                                error: null,
+                            });
+                            await uploads.cancel(uploadId);
+                            did = true;
+                        }
+                        const settled = db.getNoteRow(row.id);
+                        const attachmentsLocal = settled?.attachments.some(a => isLocalAttachmentName(a.name)) ?? true;
+                        if (
+                            settled &&
+                            !settled.deleted &&
+                            settled.server_content !== null &&
+                            settled.synced_at !== null &&
+                            settled.content === settled.server_content &&
+                            settled.pinned === (settled.server_pinned ?? false) &&
+                            !attachmentsLocal
+                        ) {
+                            db.putNote({ ...settled, sync_state: "synced", error: null });
+                        }
+                    }
                     if (did) report.pushed++;
                 } catch (e) {
                     if (e instanceof MemosApiError && isAuthMessage(e)) throw new AbortSync(AUTH_HINT);
@@ -426,12 +540,13 @@ export class NotesSync {
                 if (!remoteChanged) {
                     // Same note content; refresh authoritative tags/attachments/timestamps if anything moved.
                     const tagsChanged = JSON.stringify(memo.tags) !== JSON.stringify(row.server_tags ?? []);
-                    const attChanged = JSON.stringify(memo.attachments) !== JSON.stringify(row.attachments);
+                    const merged = mergeAttachments(memo.attachments, row.attachments);
+                    const attChanged = JSON.stringify(merged) !== JSON.stringify(row.attachments);
                     if (tagsChanged || attChanged) {
                         const next: NoteRow = {
                             ...row,
                             server_tags: memo.tags,
-                            attachments: memo.attachments,
+                            attachments: merged,
                         };
                         if (!localDirty) {
                             next.tags = memo.tags;
@@ -444,14 +559,14 @@ export class NotesSync {
                         content: memo.content,
                         pinned: memo.pinned,
                         tags: memo.tags,
-                        attachments: memo.attachments,
+                        attachments: mergeAttachments(memo.attachments, row.attachments),
                         created_at: memo.createTime || row.created_at,
                         updated_at: memo.updateTime || nowIso,
                         server_content: memo.content,
                         server_pinned: memo.pinned,
                         server_tags: memo.tags,
                         synced_at: nowIso,
-                        sync_state: "synced",
+                        sync_state: row.attachments.some(a => isLocalAttachmentName(a.name)) ? "pending" : "synced",
                         error: null,
                     };
                     db.putNote(next);
@@ -476,11 +591,17 @@ export class NotesSync {
                     this.resetServerSnapshot(row.id);
                 } else {
                     db.hardDelete(row.id);
+                    await this.discardLocalAttachments(row.attachments);
                     report.pulled++;
                 }
             }
 
             report.ok = true;
+            if (this.deps.uploads) {
+                try {
+                    await this.deps.uploads.cleanup(this.referencedUploadIds());
+                } catch { /* pruning is best-effort */ }
+            }
         } catch (e) {
             const msg = e instanceof AbortSync ? e.message : e instanceof Error ? e.message : String(e);
             if (e instanceof AbortSync || e instanceof MemosNetworkError || (e instanceof MemosApiError && isAuthMessage(e))) {

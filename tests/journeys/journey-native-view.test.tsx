@@ -36,20 +36,24 @@ describe("journey: native Discord shell", () => {
         const { container } = render(<MemosChatView client={j.client} onClose={vi.fn()} pollMs={25} />);
         await waitFor(() => expect(row(container, a)).toBeTruthy(), { timeout: 4000 });
 
-        // Unsupported composer buttons explain themselves in a dismissible banner.
-        fireEvent.click(screen.getByLabelText("Attach files"));
-        await screen.findByText("Attachments aren't part of Memos Notes.");
-        fireEvent.click(screen.getByLabelText("Dismiss message"));
-        await waitFor(() => expect(screen.queryByText("Attachments aren't part of Memos Notes.")).toBeNull());
-
+        // Composer pickers open real in-app dialogs now; Gift still explains itself.
+        expect(screen.queryByRole("button", { name: "Add tag" })).toBeNull();
         fireEvent.click(screen.getByLabelText("Send a gift"));
         await screen.findByText("Gifts aren't part of Memos Notes.");
+        fireEvent.click(screen.getByLabelText("Dismiss message"));
+
         fireEvent.click(screen.getByLabelText("Open GIF picker"));
-        await screen.findByText("GIFs aren't part of Memos Notes.");
+        await screen.findByRole("dialog", { name: "GIF picker" });
+        fireEvent.keyDown(screen.getByLabelText("Search GIFs"), { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "GIF picker" })).toBeNull());
         fireEvent.click(screen.getByLabelText("Open sticker picker"));
-        await screen.findByText("Stickers aren't part of Memos Notes.");
+        await screen.findByRole("dialog", { name: "Sticker picker" });
+        fireEvent.keyDown(screen.getByRole("dialog", { name: "Sticker picker" }), { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sticker picker" })).toBeNull());
         fireEvent.click(screen.getByLabelText("Add Emoji"));
-        await screen.findByText("Emoji aren't part of Memos Notes.");
+        await screen.findByRole("dialog", { name: "Emoji picker" });
+        fireEvent.keyDown(screen.getByLabelText("Search emoji"), { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "Emoji picker" })).toBeNull());
 
         fireEvent.click(screen.getByLabelText("Start Voice Call"));
         await screen.findByText("Voice calls aren't part of Memos Notes.");
@@ -147,13 +151,10 @@ describe("journey: native Discord shell", () => {
         await waitFor(() => expect(row(container, a)?.textContent).toContain("#menu"), { timeout: 5000 });
         await waitFor(() => expect(within(row(container, a)).queryByLabelText("Note tags")).toBeNull(), { timeout: 4000 });
 
-        // The Add tag menu lists every existing tag now used by the notes.
-        fireEvent.click(screen.getByRole("button", { name: "Add tag" }));
-        const tagMenu = await screen.findByRole("menu", { name: "Add tags to your note" });
-        expect(within(tagMenu).getAllByRole("menuitemcheckbox").map(i => i.textContent))
-            .toEqual(["#ctx", "#menu"]);
-        fireEvent.keyDown(tagMenu, { key: "Escape" });
-        await waitFor(() => expect(screen.queryByRole("menu", { name: "Add tags to your note" })).toBeNull());
+        // The toolbar still lists every tag as a filter chip, with no top-right Add tag button.
+        const filterGroup = screen.getByRole("group", { name: "Filter by tag" });
+        expect(within(filterGroup).getAllByRole("button").map(b => b.textContent)).toEqual(["All", "#ctx", "#menu"]);
+        expect(screen.queryByRole("button", { name: "Add tag" })).toBeNull();
 
         // Delete Note from the native menu asks for confirmation, then deletes.
         const second = [...j.fake.memos.values()].find(m => m.content === "second note")!;

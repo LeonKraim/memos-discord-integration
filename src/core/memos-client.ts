@@ -12,6 +12,8 @@
  *   PATCH  /api/memos/<uid>?updateMask=content body = {content}   -> 200 memo
  *   PATCH  /api/memos/<uid>?updateMask=pinned  body = {pinned}    -> 200 memo
  *   DELETE /api/memos/<uid>                    -> 200 {} | 404 {code:5}
+ *   POST   /api/attachments                    body = {filename, type, content(base64), memo:"memos/<uid>"} -> 200 attachment
+ *   GET    /file/attachments/<uid>             Bearer token -> attachment bytes (401 without auth)
  */
 import type { NoteAttachment } from "../shared/protocol.ts";
 
@@ -105,14 +107,21 @@ export function checkMemosVersion(version: string | undefined | null): Downgrade
     return { ok: true, okMajor: v.minor === 10 || v.minor === 11 };
 }
 
+function parseSize(v: unknown): number {
+    if (typeof v === "number" && Number.isFinite(v)) return Math.max(0, Math.floor(v));
+    if (typeof v === "string" && /^\d+$/.test(v.trim())) return Math.min(Number.MAX_SAFE_INTEGER, Number(v.trim()));
+    return 0;
+}
+
 function normalizeAttachment(raw: unknown): NoteAttachment | null {
     if (!raw || typeof raw !== "object") return null;
     const r = raw as Record<string, unknown>;
+    const name = typeof r.name === "string" ? r.name : "";
     return {
-        name: typeof r.name === "string" ? r.name : "",
+        name,
         filename: typeof r.filename === "string" ? r.filename : "",
         type: typeof r.type === "string" ? r.type : "",
-        size: typeof r.size === "number" ? r.size : 0,
+        size: parseSize(r.size),
     };
 }
 
@@ -167,7 +176,7 @@ export class MemosClient {
     private async request<T>(
         method: string,
         path: string,
-        opts: { body?: unknown; auth?: boolean; tokenOverride?: string; allowStatuses?: number[]; allowEmptyBody?: boolean } = {},
+        opts: { body?: unknown; auth?: boolean; tokenOverride?: string; allowStatuses?: number[]; allowEmptyBody?: boolean; timeoutMs?: number } = {},
     ): Promise<T> {
         const headers: Record<string, string> = { Accept: "application/json" };
         if (opts.body !== undefined) headers["Content-Type"] = "application/json";
@@ -180,7 +189,7 @@ export class MemosClient {
                 method,
                 headers,
                 body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-                signal: AbortSignal.timeout(this.timeoutMs),
+                signal: AbortSignal.timeout(opts.timeoutMs ?? this.timeoutMs),
             });
         } catch (e) {
             const name = e && typeof e === "object" && "name" in e ? String((e as { name?: unknown }).name) : "";
@@ -328,6 +337,57 @@ export class MemosClient {
 
     async deleteMemo(uid: string): Promise<void> {
         await this.request<unknown>("DELETE", `/api/memos/${encodeURIComponent(uid)}`, { allowStatuses: [404], allowEmptyBody: true });
+    }
+
+    /** Upload one attachment to a memo (content is base64). */
+    async createAttachment(input: { memoUid: string; filename: string; type: string; content: string }): Promise<NoteAttachment> {
+        const raw = await this.request<unknown>("POST", "/api/attachments", {
+            body: { filename: input.filename, type: input.type, content: input.content, memo: `memos/${input.memoUid}` },
+            timeoutMs: Math.max(this.timeoutMs, 60_000),
+        });
+        const att = normalizeAttachment(raw);
+        if (!att || !att.name) throw new MemosApiError(502, undefined, "Memos returned an unexpected attachment response");
+        if (!att.name.includes("/")) att.name = `attachments/${att.name}`;
+        if (!att.filename && att.name.startsWith("attachments/")) {
+            return { ...att, filename: att.filename || input.filename, type: att.type || input.type };
+        }
+        return att;
+    }
+
+    /** Download an attachment's bytes from Memos (`GET /file/attachments/<uid>`). */
+    async getAttachmentFile(uid: string): Promise<{ bytes: Buffer; contentType: string }> {
+        const path = `/file/attachments/${encodeURIComponent(uid)}`;
+        const headers: Record<string, string> = {};
+        if (this.token) headers.Authorization = `Bearer ${this.token}`;
+        let res: Response;
+        try {
+            res = await this.fetchImpl(this.baseUrl + path, { method: "GET", headers, signal: AbortSignal.timeout(this.timeoutMs) });
+        } catch (e) {
+            const name = e && typeof e === "object" && "name" in e ? String((e as { name?: unknown }).name) : "";
+            if (name === "TimeoutError" || name === "AbortError") {
+                throw new MemosNetworkError(`Memos request timed out after ${this.timeoutMs}ms (GET ${path})`);
+            }
+            const msg = e instanceof Error ? e.message : String(e);
+            throw new MemosNetworkError(`Memos is unreachable (GET ${path}): ${msg}`);
+        }
+        if (!res.ok) {
+            let parsed: unknown = undefined;
+            let text = "";
+            try {
+                text = await res.text();
+                parsed = text ? JSON.parse(text) : undefined;
+            } catch { /* ignore */ }
+            const details = apiErrorDetails(parsed, text.slice(0, 200) || res.statusText || `HTTP ${res.status}`);
+            throw new MemosApiError(res.status, details.code, details.message);
+        }
+        let buf: Buffer;
+        try {
+            buf = Buffer.from(await res.arrayBuffer());
+        } catch {
+            throw new MemosNetworkError(`Memos response was interrupted (GET ${path})`);
+        }
+        if (buf.length > 32 * 1024 * 1024) throw new MemosApiError(502, undefined, "Attachment is too large to download");
+        return { bytes: buf, contentType: (res.headers.get("content-type") || "").split(";")[0].trim() };
     }
 
     /** True when the error is a Memos 409 / code 6 "already exists". */

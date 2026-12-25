@@ -5,7 +5,8 @@ A Vencord userplugin plus a small local service that turns a private Discord DM-
 - Every message you send becomes a Memos note (local-first, synced to your own pinned Memos 26.11.3 instance).
 - Notes live in a **Memos Notes** row in Discord's Direct Messages list, ordered like a normal conversation (it sinks below conversations with newer messages).
 - Notes are editable, taggable (`#tag`), pinnable, copyable, searchable, filterable and deletable.
-- Bubbles can be dragged around with a floaty spring feel; they never overlap, never clip off-screen, push neighbours away while you drag, and can be put back into the conversation.
+- Attachments work like Discord: pick/paste/drop files (images, GIFs, video, audio, documents up to 10 MB, 10 per note), pick GIFs (KLIPY via Discord's GIF service), stickers and emoji, draw with the Memos markup canvas, or record voice notes — every upload is staged in the local core and handed to Memos when the note syncs. Images open in a lightbox; videos and audio play inline; everything is downloadable.
+- Bubbles can be dragged around with a floaty spring feel; they never overlap, never clip off-screen, push neighbours away while you drag, and can be put back into the conversation. Rearranging eases smoothly at the edges.
 - Snapshots of the Memos database (plus assets) are written automatically to a backup folder you choose, verified and pruned by retention.
 - The local core runs at logon and starts Memos automatically; settings, notes, positions, tokens and backups survive restarts and Discord updates.
 
@@ -22,6 +23,7 @@ Discord desktop + Vencord
 Local core (src/core, installed to %APPDATA%\MemosNotes\app)
   ├─ HTTP RPC server (port 5321, loopback only)
   ├─ state.db (notes outbox/cache, positions, sync/backup status)
+  ├─ uploads/ (staged attachment bytes until the note syncs to Memos)
   ├─ NotesSync: local-first create/update/delete + reconcile with Memos
   ├─ BackupScheduler + backup engine (VACUUM INTO snapshots)
   └─ Memos supervisor: runs pinned memos.exe (127.0.0.1:5230)

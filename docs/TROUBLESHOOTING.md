@@ -68,12 +68,16 @@ If you installed to a custom home, pass `-HomeDir <dir>` to `diagnostics.ps1`, `
 - **Notes pane still visible in another channel**: the pane hides on channel switches; if a Discord update changes its internals, the pane may remain. Update the plugin build (the portal adapts the DM list defensively and falls back if native rows can't be cloned).
 - **Bubble clipped or stuck off-screen**: notes are clamped to the visible conversation viewport with 8 px padding on drag, drop, layout changes, member-list toggles and window resize. If a Discord layout change causes drift, use **Put back in conversation** on the bubble (or the Put back icon) and save/reopen; positions are stored in `state.db` (`ui.notePositions`).
 - **Dragging starts from buttons/links or while editing**: interactive elements and the edit box are marked non-drag targets; dragging starts from the bubble body only.
-- **Top-right call/video/invite or composer attach/gift/GIF/sticker buttons**: these are intentionally Discord-chrome parity; they show a toast that the feature is not part of Memos Notes. They do not call Discord APIs.
+- **Top-right call/video/invite or composer gift buttons**: these are intentionally Discord-chrome parity; they show a toast that the feature is not part of Memos Notes. They do not call Discord APIs. Composer attach/GIF/sticker/emoji/draw/record buttons are implemented locally: files/GIFs are stored only in your local core (`uploads/`) and handed to Memos on sync; GIF browsing uses Discord's GIF REST proxy only to fetch images you pick.
+- **Attachment upload fails / stays pending**: files are limited to 10 MB each and 10 per note; a failed chip has **Retry** and blocks sending until you retry or remove it. Uploads need the local core running (an offline core shows the offline screen). Finished uploads are pruned after 24 hours if never sent.
+- **Image/video/audio preview won't load**: server attachments are fetched through the core from your local Memos (`GET /file/attachments/<uid>`); make sure Memos is reachable. Local pending uploads are served from `uploads/` until the note syncs.
+- **Microphone recording unavailable**: the desktop runtime must allow `getUserMedia` and `MediaRecorder`. Denied permission shows "Microphone permission was denied"; unsupported runtimes show "Voice recording isn't supported here". Nothing is uploaded unless you press **Stop**.
+- **Drawing editor blank or save fails**: the editor is Memos' own markup canvas; saving exports PNG bytes into the pending attachments. If export fails, the error is shown inline and nothing is attached.
 - **Settings won't save**: invalid fields are explained inline; common causes are a relative path, backup folder inside data folder, interval outside 5–10080 minutes, retention outside 1–100, collapse outside 15–3600 seconds.
 
 ### Search / tags / notes missing
 
-- Search and tag filters combine (AND). Press Escape or Clear to reset; the tag bar is always visible and shows a hint plus **# Add tag** (inserts `#` into the composer) when no note has tags yet. Deleted notes are tombstones until Memos confirms, then removed.
+- Search and tag filters combine (AND). Press Escape or Clear to reset; the tag bar is always visible and shows filter chips only (no top-right **# Add tag** button) and the hint "No tags yet — add #tag to a note" when no note has tags yet. Deleted notes are tombstones until Memos confirms, then removed.
 - If an external Memos client edited a note, the next sync adopts one-sided changes; if both sides changed, the local text wins and is pushed.
 
 ## Reset, reinstall, and uninstall

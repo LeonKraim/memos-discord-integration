@@ -8,6 +8,7 @@ export interface AppPaths {
     stateDb: string;
     logsDir: string;
     logFile: string;
+    uploadsDir: string;
     defaultMemosDataDir: string;
     defaultMemosBinary: string;
 }
@@ -29,6 +30,7 @@ export function appPaths(home: string): AppPaths {
         stateDb: join(home, "state.db"),
         logsDir,
         logFile: join(logsDir, "core.log"),
+        uploadsDir: join(home, "uploads"),
         defaultMemosDataDir: join(home, "memos-data"),
         defaultMemosBinary: join(home, "memos", "memos.exe"),
     };

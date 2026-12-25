@@ -1,5 +1,9 @@
 import { Avatar, showToast, Tooltip, useCallback, useEffect, useMemo, useRef, useState } from "@webpack/common";
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type {
+    ClipboardEvent as ReactClipboardEvent,
+    DragEvent as ReactDragEvent,
+    KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import type { CoreClient } from "../client";
 import { getDiscordIdentity } from "../discordUser";
 import { syncNotesActivity } from "../dmOrder";
@@ -7,9 +11,12 @@ import {
     AlertIcon,
     ArrowUpIcon,
     AttachIcon,
+    BrushIcon,
+    FileIcon,
     GiftIcon,
     GifIcon,
     InviteIcon,
+    MicIcon,
     NotesIcon,
     PhoneIcon,
     PinIcon,
@@ -20,7 +27,7 @@ import {
     VideoIcon,
     XIcon,
 } from "../icons";
-import type { CoreStatus, Note, NotePosition, NotePositions, PublicSettings } from "../types";
+import type { CoreStatus, Note, NoteAttachment, NotePosition, NotePositions, PublicSettings } from "../types";
 import { NOTE_GAP, resolveOverlaps, type LayoutRect } from "../layout";
 import {
     applyLocalEdit,
@@ -33,12 +40,27 @@ import {
     randomNoteId,
     rewriteTags,
     sortNotes,
-    toggleTagInText,
     toggleTagInput,
     validateNoteText,
 } from "../util";
+import { MediaLightbox } from "./AttachmentView";
+import {
+    MAX_ATTACHMENTS_PER_NOTE,
+    MAX_ATTACHMENT_BYTES,
+    formatBytes,
+    guessMimeFromName,
+    sanitizeUploadFilename,
+    startUpload,
+    validateUploadFile,
+    type UploadHandle,
+} from "./attachmentUtils";
+import EmojiPicker from "./EmojiPicker";
+import GifPicker, { type GifItem } from "./GifPicker";
+import MarkupModal from "./MarkupModal";
 import NoteBubble from "./NoteBubble";
 import SettingsPanel from "./SettingsPanel";
+import StickerPicker, { stickerFile, type StickerDef } from "./StickerPicker";
+import { startVoiceRecording, type ActiveRecording } from "./voiceRecorder";
 
 export interface MemosChatViewProps {
     client: CoreClient;
@@ -161,6 +183,53 @@ export function resetViewDraftForTests(): void {
     savedDraft = "";
 }
 
+interface PendingUpload {
+    key: string;
+    filename: string;
+    type: string;
+    size: number;
+    status: "uploading" | "done" | "error";
+    uploadId?: string;
+    attachment?: NoteAttachment;
+    progress: number;
+    error?: string;
+    file?: File;
+}
+
+interface MediaSending {
+    label: string;
+    progress: number;
+}
+
+interface SendUpload {
+    uploadId: string;
+    attachment: NoteAttachment;
+}
+
+type PickerKind = "gif" | "emoji" | "sticker" | null;
+
+function filesFromTransfer(dt: DataTransfer | null): File[] {
+    if (!dt) return [];
+    const files = dt.files ? Array.from(dt.files) : [];
+    if (files.length > 0) return files;
+    return [];
+}
+
+function hasFileTransfer(dt: DataTransfer | null): boolean {
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    try {
+        return Array.from(dt.types || []).includes("Files");
+    } catch {
+        return false;
+    }
+}
+
+function formatRecordingTime(seconds: number): string {
+    const s = Math.max(0, Math.floor(seconds));
+    return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
 export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosChatViewProps) {
     const [status, setStatus] = useState<CoreStatus | null>(null);
     const [notes, setNotes] = useState<Note[]>([]);
@@ -183,7 +252,6 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const [taggingId, setTaggingId] = useState<string | null>(null);
     const [tagText, setTagText] = useState("");
     const [tagError, setTagError] = useState("");
-    const [addTagMenuOpen, setAddTagMenuOpen] = useState(false);
     const [confirmId, setConfirmId] = useState<string | null>(null);
     const [banner, setBanner] = useState<Banner | null>(null);
     const [showSettings, setShowSettings] = useState(false);
@@ -191,6 +259,13 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const [layoutTick, setLayoutTick] = useState(0);
     const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
     const [highlightedId, setHighlightedId] = useState<string | null>(null);
+    const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
+    const [picker, setPicker] = useState<PickerKind>(null);
+    const [showMarkup, setShowMarkup] = useState(false);
+    const [lightbox, setLightbox] = useState<{ url: string; filename: string } | null>(null);
+    const [mediaSending, setMediaSending] = useState<MediaSending | null>(null);
+    const [recordingSeconds, setRecordingSeconds] = useState<number | null>(null);
+    const [dragOver, setDragOver] = useState(false);
 
     const disposedRef = useRef(false);
     const seqRef = useRef(0);
@@ -198,7 +273,8 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const scrollRef = useRef<HTMLDivElement | null>(null);
     const nearBottomRef = useRef(true);
     const composerRef = useRef<HTMLTextAreaElement | null>(null);
-    const addTagRef = useRef<HTMLDivElement | null>(null);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const pickerWrapRef = useRef<HTMLDivElement | null>(null);
     const pinnedRef = useRef<HTMLDivElement | null>(null);
     const pinnedBtnRef = useRef<HTMLButtonElement | null>(null);
     const innerRef = useRef<HTMLDivElement | null>(null);
@@ -209,11 +285,27 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const dragBaseRef = useRef<Record<string, NotePosition | undefined>>({});
     const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingJumpRef = useRef<string | null>(null);
+    const pendingRef = useRef<PendingUpload[]>([]);
+    const pendingSeqRef = useRef(0);
+    const uploadHandlesRef = useRef<Map<string, UploadHandle>>(new Map());
+    const mediaBusyRef = useRef(false);
+    const mediaUploadRef = useRef<UploadHandle | null>(null);
+    const recordingRef = useRef<ActiveRecording | null>(null);
+    const draftRef = useRef(draft);
+    draftRef.current = draft;
     const me = getDiscordIdentity();
 
     const setDraft = useCallback((value: string) => {
         savedDraft = value;
         setDraftState(value);
+    }, []);
+
+    const setPending = useCallback((updater: PendingUpload[] | ((prev: PendingUpload[]) => PendingUpload[])) => {
+        const next = typeof updater === "function"
+            ? (updater as (prev: PendingUpload[]) => PendingUpload[])(pendingRef.current)
+            : updater;
+        pendingRef.current = next;
+        setPendingUploads(next);
     }, []);
 
     const refresh = useCallback(async () => {
@@ -290,7 +382,6 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
 
     const sorted = useMemo(() => sortNotes(notes), [notes]);
     const tags = useMemo(() => collectTags(notes), [notes]);
-    const draftTags = useMemo(() => new Set(extractTags(draft)), [draft]);
     const visible = useMemo(() => filterNotes(sorted, { query, tag: tagFilter ?? "" }), [sorted, query, tagFilter]);
     const filtering = query.trim().length > 0 || tagFilter !== null;
     // While filtering, matching notes are shown as a plain chronological list:
@@ -337,17 +428,27 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         if (!tags.some(t => t.toLowerCase() === tagFilter.toLowerCase())) setTagFilter(null);
     }, [loaded, tagFilter, tags]);
 
-    const tagMenuOpen = addTagMenuOpen && tags.length > 0;
-
-    // Clicking anywhere outside the tag menu closes it.
+    // Clicking outside the composer/picker area closes any open picker.
     useEffect(() => {
-        if (!tagMenuOpen || typeof document === "undefined") return;
+        if (!picker || typeof document === "undefined") return;
         const onDown = (e: MouseEvent) => {
-            if (addTagRef.current && !addTagRef.current.contains(e.target as Node)) setAddTagMenuOpen(false);
+            if (pickerWrapRef.current && !pickerWrapRef.current.contains(e.target as Node)) setPicker(null);
         };
         document.addEventListener("mousedown", onDown);
         return () => document.removeEventListener("mousedown", onDown);
-    }, [tagMenuOpen]);
+    }, [picker]);
+
+    // Cancel in-flight uploads and recordings when the view unmounts.
+    useEffect(() => {
+        return () => {
+            for (const handle of uploadHandlesRef.current.values()) handle.cancel();
+            uploadHandlesRef.current.clear();
+            mediaUploadRef.current?.cancel();
+            mediaUploadRef.current = null;
+            recordingRef.current?.cancel();
+            recordingRef.current = null;
+        };
+    }, []);
 
     // Clicking outside the Pinned Messages popover (including its header button) closes it.
     useEffect(() => {
@@ -443,47 +544,402 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         }
     }, [client]);
 
-    async function handleSend() {
-        if (sending) return;
-        setAddTagMenuOpen(false);
+    function startEntryUpload(key: string, file: File) {
+        const handle = startUpload(client, file, {
+            onUploadId: uploadId => {
+                if (disposedRef.current) return;
+                setPending(prev => prev.map(p => (p.key === key ? { ...p, uploadId } : p)));
+            },
+            onProgress: (received, total) => {
+                if (disposedRef.current) return;
+                const progress = total > 0 ? Math.min(1, received / total) : 1;
+                setPending(prev => prev.map(p => (p.key === key ? { ...p, progress } : p)));
+            },
+        });
+        uploadHandlesRef.current.set(key, handle);
+        void handle.promise.then(res => {
+            if (uploadHandlesRef.current.get(key) === handle) uploadHandlesRef.current.delete(key);
+            if (disposedRef.current) return;
+            if (res.ok) {
+                setPending(prev => prev.map(p => (p.key === key ? {
+                    ...p,
+                    status: "done",
+                    uploadId: res.uploadId,
+                    attachment: res.attachment,
+                    progress: 1,
+                    error: undefined,
+                } : p)));
+            } else if (!res.cancelled) {
+                setPending(prev => prev.map(p => (p.key === key ? { ...p, status: "error", error: res.error } : p)));
+                if (res.code && client.isOfflineError(res.code)) {
+                    setConn("offline");
+                    setCoreError(res.error);
+                }
+            }
+        });
+    }
+
+    function addFiles(files: File[]) {
+        for (const file of Array.from(files)) {
+            if (pendingRef.current.length >= MAX_ATTACHMENTS_PER_NOTE) {
+                const msg = `You can attach up to ${MAX_ATTACHMENTS_PER_NOTE} files to a note`;
+                notify(msg, "error");
+                setComposerError(msg);
+                break;
+            }
+            const bad = validateUploadFile(file);
+            if (bad) {
+                notify(bad, "error");
+                setComposerError(bad);
+                continue;
+            }
+            const filename = sanitizeUploadFilename(file.name || "file");
+            const type = file.type || guessMimeFromName(filename);
+            const key = `up-${++pendingSeqRef.current}`;
+            const entry: PendingUpload = {
+                key,
+                filename,
+                type,
+                size: file.size,
+                status: "uploading",
+                progress: 0,
+                file,
+            };
+            setPending(prev => [...prev, entry]);
+            startEntryUpload(key, file);
+        }
+    }
+
+    function removePending(key: string) {
+        const entry = pendingRef.current.find(p => p.key === key);
+        const handle = uploadHandlesRef.current.get(key);
+        if (handle) {
+            handle.cancel();
+            uploadHandlesRef.current.delete(key);
+        }
+        if (entry?.uploadId) void client.cancelAttachment(entry.uploadId);
+        setPending(prev => prev.filter(p => p.key !== key));
+    }
+
+    function retryPending(key: string) {
+        const entry = pendingRef.current.find(p => p.key === key);
+        if (!entry?.file || entry.status === "uploading") return;
+        setPending(prev => prev.map(p => (p.key === key ? {
+            ...p,
+            status: "uploading",
+            progress: 0,
+            uploadId: undefined,
+            attachment: undefined,
+            error: undefined,
+        } : p)));
+        startEntryUpload(key, entry.file);
+    }
+
+    function handleFilesPicked(files: FileList | File[]) {
+        const list = Array.from(files);
+        if (list.length === 0) return;
         setComposerError("");
-        const checked = validateNoteText(draft);
-        if (!checked.ok) {
-            setComposerError(checked.error);
+        setPicker(null);
+        addFiles(list);
+    }
+
+    async function sendNoteNow(
+        content: string,
+        uploads: SendUpload[],
+        restore: { draft: string; pending: PendingUpload[] },
+    ): Promise<boolean> {
+        const clientId = randomNoteId();
+        const nowIso = new Date().toISOString();
+        const optimistic: Note = {
+            id: clientId,
+            content,
+            tags: extractTags(content),
+            pinned: false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            syncState: "pending",
+            attachments: uploads.map(u => u.attachment),
+        };
+        setSending(true);
+        setDraft("");
+        replaceNote(optimistic);
+        const res = await client.createNote({
+            content,
+            clientId,
+            attachments: uploads.map(u => u.uploadId),
+        });
+        if (disposedRef.current) return false;
+        setSending(false);
+        if (res.ok) {
+            replaceNote(res.value.note);
+            void refresh();
+            return true;
+        }
+        // Not persisted: drop the optimistic bubble and give the text and
+        // attachments back so the user can retry.
+        removeNote(clientId);
+        setDraft(restore.draft);
+        if (restore.pending.length > 0) setPending(prev => [...restore.pending, ...prev]);
+        markOfflineIfTransport(res.error.code, res.error.message);
+        setComposerError(res.error.message);
+        return false;
+    }
+
+    async function handleSend() {
+        if (sending || mediaBusyRef.current) return;
+        setPicker(null);
+        setComposerError("");
+        if (recordingRef.current) {
+            setComposerError("Stop recording first, or cancel it.");
+            return;
+        }
+        const uploads = pendingRef.current;
+        if (uploads.some(p => p.status === "uploading")) {
+            setComposerError("Wait for attachments to finish uploading.");
+            return;
+        }
+        if (uploads.some(p => p.status === "error")) {
+            setComposerError("Retry or remove the failed attachment first.");
+            return;
+        }
+        const done = uploads.filter((p): p is PendingUpload & { uploadId: string; attachment: NoteAttachment } =>
+            p.status === "done" && !!p.uploadId && !!p.attachment);
+        const contentRaw = draft;
+        let content = "";
+        if (contentRaw.trim().length > 0) {
+            const checked = validateNoteText(contentRaw);
+            if (!checked.ok) {
+                setComposerError(checked.error);
+                return;
+            }
+            content = checked.value;
+        } else if (done.length === 0) {
+            const checked = validateNoteText(contentRaw);
+            setComposerError(checked.ok ? "Write something or attach a file first." : checked.error);
             return;
         }
         if (conn === "offline") {
             setComposerError("The Memos Notes core isn't reachable right now. Your draft is kept.");
             return;
         }
-        const clientId = randomNoteId();
-        const nowIso = new Date().toISOString();
-        const optimistic: Note = {
-            id: clientId,
-            content: checked.value,
-            tags: extractTags(checked.value),
-            pinned: false,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            syncState: "pending",
-            attachments: [],
-        };
-        setSending(true);
-        setDraft("");
-        replaceNote(optimistic);
-        const res = await client.createNote({ content: checked.value, clientId });
+        setPending([]);
+        await sendNoteNow(
+            content,
+            done.map(p => ({ uploadId: p.uploadId, attachment: p.attachment })),
+            { draft: contentRaw, pending: uploads },
+        );
+    }
+
+    async function sendUploadedMedia(file: File, label: string) {
+        const handle = startUpload(client, file, {
+            onProgress: (received, total) => {
+                if (disposedRef.current) return;
+                const progress = total > 0 ? Math.min(1, received / total) : 1;
+                setMediaSending(prev => (prev ? { ...prev, progress } : prev));
+            },
+        });
+        mediaUploadRef.current = handle;
+        const res = await handle.promise;
+        if (mediaUploadRef.current === handle) mediaUploadRef.current = null;
         if (disposedRef.current) return;
-        setSending(false);
-        if (res.ok) {
-            replaceNote(res.value.note);
-            void refresh();
+        setMediaSending(null);
+        mediaBusyRef.current = false;
+        if (!res.ok) {
+            if (res.cancelled) return;
+            if (res.code && client.isOfflineError(res.code)) {
+                setConn("offline");
+                setCoreError(res.error);
+            }
+            setComposerError(res.error);
             return;
         }
-        // Not persisted: drop the optimistic bubble and give the text back.
-        removeNote(clientId);
-        setDraft(checked.value);
-        markOfflineIfTransport(res.error.code, res.error.message);
-        setComposerError(res.error.message);
+        const contentRaw = draftRef.current;
+        let content = "";
+        if (contentRaw.trim().length > 0) {
+            const checked = validateNoteText(contentRaw);
+            if (!checked.ok) {
+                const pendingEntry: PendingUpload = {
+                    key: `up-${++pendingSeqRef.current}`,
+                    filename: res.attachment.filename,
+                    type: res.attachment.type,
+                    size: res.attachment.size,
+                    status: "done",
+                    uploadId: res.uploadId,
+                    attachment: res.attachment,
+                    progress: 1,
+                };
+                setPending(prev => [...prev, pendingEntry]);
+                setComposerError(checked.error);
+                return;
+            }
+            content = checked.value;
+        }
+        const pendingEntry: PendingUpload = {
+            key: `up-${++pendingSeqRef.current}`,
+            filename: res.attachment.filename,
+            type: res.attachment.type,
+            size: res.attachment.size,
+            status: "done",
+            uploadId: res.uploadId,
+            attachment: res.attachment,
+            progress: 1,
+        };
+        await sendNoteNow(content, [{ uploadId: res.uploadId, attachment: res.attachment }], {
+            draft: contentRaw,
+            pending: [pendingEntry],
+        });
+    }
+
+    async function sendFetchedMedia(url: string, filename: string, type: string, label: string) {
+        if (mediaBusyRef.current || sending) return;
+        setPicker(null);
+        setComposerError("");
+        if (conn === "offline") {
+            setComposerError("The Memos Notes core isn't reachable right now. Your draft is kept.");
+            return;
+        }
+        mediaBusyRef.current = true;
+        setMediaSending({ label, progress: 0 });
+        let file: File;
+        try {
+            const res = await fetch(url, { method: "GET" });
+            if (!res.ok) throw new Error(`Couldn't load that ${label}`);
+            const blob = await res.blob();
+            if (blob.size === 0) throw new Error(`That ${label} was empty`);
+            if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`${label} is too large (max 10 MB)`);
+            file = new File([blob], sanitizeUploadFilename(filename), {
+                type: type || blob.type || "application/octet-stream",
+            });
+        } catch (e) {
+            if (disposedRef.current) return;
+            setMediaSending(null);
+            mediaBusyRef.current = false;
+            setComposerError(e instanceof Error && e.message ? e.message : `Couldn't load that ${label}`);
+            return;
+        }
+        if (disposedRef.current) return;
+        await sendUploadedMedia(file, label);
+    }
+
+    function handlePickGif(gif: GifItem) {
+        if (mediaBusyRef.current || sending) return;
+        void sendFetchedMedia(gif.src, `gif-${gif.id}.gif`, "image/gif", "GIF");
+    }
+
+    function handlePickSticker(sticker: StickerDef) {
+        if (mediaBusyRef.current || sending) return;
+        setPicker(null);
+        setComposerError("");
+        if (conn === "offline") {
+            setComposerError("The Memos Notes core isn't reachable right now. Your draft is kept.");
+            return;
+        }
+        mediaBusyRef.current = true;
+        setMediaSending({ label: "Sticker", progress: 0 });
+        let file: File;
+        try {
+            file = stickerFile(sticker);
+        } catch {
+            mediaBusyRef.current = false;
+            setMediaSending(null);
+            setComposerError("Couldn't load that sticker");
+            return;
+        }
+        void sendUploadedMedia(file, "Sticker");
+    }
+
+    function handlePickEmoji(emoji: string) {
+        setPicker(null);
+        insertDraftText(emoji);
+    }
+
+    function togglePicker(kind: Exclude<PickerKind, null>) {
+        setPicker(prev => (prev === kind ? null : kind));
+    }
+
+    async function handleRecordAudio() {
+        if (recordingRef.current) return;
+        setPicker(null);
+        setComposerError("");
+        if (conn === "offline") {
+            setComposerError("The Memos Notes core isn't reachable right now. Your draft is kept.");
+            return;
+        }
+        const res = await startVoiceRecording(seconds => {
+            if (!disposedRef.current) setRecordingSeconds(seconds);
+        });
+        if (disposedRef.current) {
+            if (res.ok) res.recording.cancel();
+            return;
+        }
+        if (!res.ok) {
+            notify(res.error.message, "error");
+            setComposerError(res.error.message);
+            return;
+        }
+        recordingRef.current = res.recording;
+        setRecordingSeconds(0);
+    }
+
+    async function handleStopRecording() {
+        const rec = recordingRef.current;
+        if (!rec) return;
+        recordingRef.current = null;
+        const res = await rec.stop();
+        setRecordingSeconds(null);
+        if (disposedRef.current) return;
+        if (!res.ok) {
+            notify(res.error, "error");
+            setComposerError(res.error);
+            return;
+        }
+        addFiles([res.file]);
+    }
+
+    function handleCancelRecording() {
+        const rec = recordingRef.current;
+        recordingRef.current = null;
+        rec?.cancel();
+        setRecordingSeconds(null);
+    }
+
+    function handleMarkupAttach(file: File) {
+        setComposerError("");
+        addFiles([file]);
+    }
+
+    function handleRootDragOver(e: ReactDragEvent<HTMLDivElement>) {
+        if (!hasFileTransfer(e.dataTransfer)) return;
+        e.preventDefault();
+        if (!dragOver) setDragOver(true);
+    }
+
+    function handleRootDragLeave(e: ReactDragEvent<HTMLDivElement>) {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setDragOver(false);
+    }
+
+    function handleRootDrop(e: ReactDragEvent<HTMLDivElement>) {
+        if (!hasFileTransfer(e.dataTransfer)) {
+            setDragOver(false);
+            return;
+        }
+        e.preventDefault();
+        setDragOver(false);
+        const files = filesFromTransfer(e.dataTransfer);
+        if (files.length === 0) return;
+        setComposerError("");
+        setPicker(null);
+        addFiles(files);
+    }
+
+    function handleComposerPaste(e: ReactClipboardEvent<HTMLTextAreaElement>) {
+        const files = filesFromTransfer(e.clipboardData);
+        if (files.length === 0) return;
+        e.preventDefault();
+        setComposerError("");
+        setPicker(null);
+        addFiles(files);
     }
 
     function handleEditStart(note: Note) {
@@ -544,7 +1000,6 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         setEditText("");
         setEditError("");
         setConfirmId(null);
-        setAddTagMenuOpen(false);
     }
 
     function handleTagToggle(tag: string) {
@@ -892,9 +1347,24 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
 
     function handleRootKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
         if (e.key !== "Escape") return;
+        if (lightbox) {
+            e.stopPropagation();
+            setLightbox(null);
+            return;
+        }
         if (showSettings) {
             e.stopPropagation();
             setShowSettings(false);
+            return;
+        }
+        if (picker) {
+            e.stopPropagation();
+            setPicker(null);
+            return;
+        }
+        if (showMarkup) {
+            e.stopPropagation();
+            setShowMarkup(false);
             return;
         }
         if (editingId) {
@@ -910,11 +1380,6 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         if (confirmId) {
             e.stopPropagation();
             setConfirmId(null);
-            return;
-        }
-        if (tagMenuOpen) {
-            e.stopPropagation();
-            setAddTagMenuOpen(false);
             return;
         }
         if (showPinned) {
@@ -990,40 +1455,6 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
             if (typeof requestAnimationFrame === "function") requestAnimationFrame(placeCaret);
             else placeCaret();
         }
-    }
-
-    /** With existing tags, open the tag menu; otherwise start a new tag directly. */
-    function handleAddTag() {
-        if (tags.length > 0) {
-            setAddTagMenuOpen(open => !open);
-            return;
-        }
-        setAddTagMenuOpen(false);
-        insertDraftText("#");
-    }
-
-    /** Toggle an existing tag in the composer draft from the tag menu. */
-    function handleDraftTagToggle(tag: string) {
-        const next = toggleTagInText(draft, tag);
-        setDraft(next);
-        setComposerError("");
-        const el = composerRef.current;
-        if (el) {
-            el.focus();
-            const caret = next.length;
-            const placeCaret = () => {
-                try { el.setSelectionRange(caret, caret); } catch { /* ignore */ }
-                el.style.height = "auto";
-                el.style.height = `${Math.min(180, Math.max(56, el.scrollHeight || 56))}px`;
-            };
-            if (typeof requestAnimationFrame === "function") requestAnimationFrame(placeCaret);
-            else placeCaret();
-        }
-    }
-
-    function handleNewDraftTag() {
-        setAddTagMenuOpen(false);
-        insertDraftText("#");
     }
 
     function handleTagClick(tag: string) {
@@ -1127,6 +1558,8 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                 onCopy={n => void handleCopy(n)}
                 onTagClick={handleTagClick}
                 onRetry={() => void handleRetry()}
+                client={client}
+                onOpenImage={media => setLightbox(media)}
                 highlighted={highlightedId === note.id}
                 floatPos={floatPos}
                 previewDelta={dragPreview && dragPreview.id !== note.id ? dragPreview.deltas[note.id] : undefined}
@@ -1144,11 +1577,14 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
 
     return (
         <div
-            className="mn-root"
+            className={`mn-root${dragOver ? " mn-root-dragover" : ""}`}
             role="dialog"
             aria-label="Memos Notes"
             tabIndex={-1}
             onKeyDown={handleRootKeyDown}
+            onDragOver={handleRootDragOver}
+            onDragLeave={handleRootDragLeave}
+            onDrop={handleRootDrop}
         >
             <div className="mn-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) handleBackdropClick(); }} />
             <div className="mn-card">
@@ -1406,51 +1842,6 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                             <span className="mn-tags-empty">No tags yet — add #tag to a note</span>
                                         )}
                                     </div>
-                                    <div className="mn-tag-add-wrap" ref={addTagRef}>
-                                        <button
-                                            type="button"
-                                            className="mn-chip mn-tag-add"
-                                            aria-label="Add tag"
-                                            aria-haspopup={tags.length > 0 ? "menu" : undefined}
-                                            aria-expanded={tags.length > 0 ? tagMenuOpen : undefined}
-                                            title="Add a #tag to your note"
-                                            onClick={handleAddTag}
-                                        >
-                                            # Add tag
-                                        </button>
-                                        {tagMenuOpen && (
-                                            <div className="mn-tag-menu" role="menu" aria-label="Add tags to your note">
-                                                <div className="mn-tag-menu-title">Add tags to your note</div>
-                                                <div className="mn-tag-menu-list">
-                                                    {tags.map(tag => {
-                                                        const checked = draftTags.has(tag);
-                                                        return (
-                                                            <button
-                                                                key={tag}
-                                                                type="button"
-                                                                role="menuitemcheckbox"
-                                                                aria-checked={checked}
-                                                                className={`mn-tag-menu-item${checked ? " mn-tag-menu-item-active" : ""}`}
-                                                                onClick={() => handleDraftTagToggle(tag)}
-                                                            >
-                                                                <span className="mn-tag-menu-check" aria-hidden="true">{checked ? "✓" : ""}</span>
-                                                                <span>#{tag}</span>
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-                                                <button
-                                                    type="button"
-                                                    role="menuitem"
-                                                    aria-label="New tag…"
-                                                    className="mn-tag-menu-item mn-tag-menu-new"
-                                                    onClick={handleNewDraftTag}
-                                                >
-                                                    # New tag…
-                                                </button>
-                                            </div>
-                                        )}
-                                    </div>
                                 </div>
 
                                 <div
@@ -1541,7 +1932,95 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                     </div>
                                 </div>
 
-                                <footer className="mn-composer-wrap">
+                                <footer className="mn-composer-wrap" ref={pickerWrapRef}>
+                                    {(recordingSeconds !== null || mediaSending || pendingUploads.length > 0) && (
+                                        <div className="mn-pending" aria-label="Attachments to send">
+                                            {recordingSeconds !== null && (
+                                                <div className="mn-recording" role="status" aria-label="Recording audio">
+                                                    <span className="mn-recording-dot" aria-hidden="true" />
+                                                    <span className="mn-recording-label">Recording {formatRecordingTime(recordingSeconds)}</span>
+                                                    <button
+                                                        type="button"
+                                                        className="mn-btn mn-btn-primary mn-recording-stop"
+                                                        onClick={() => void handleStopRecording()}
+                                                    >
+                                                        Stop
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="mn-btn mn-btn-ghost"
+                                                        onClick={handleCancelRecording}
+                                                    >
+                                                        Cancel
+                                                    </button>
+                                                </div>
+                                            )}
+                                            {mediaSending && (
+                                                <div className="mn-pending-chip mn-pending-uploading" role="status">
+                                                    <span className="mn-att-spinner" aria-hidden="true" />
+                                                    <span className="mn-pending-name">Sending {mediaSending.label}</span>
+                                                    <span className="mn-pending-meta">{Math.round(mediaSending.progress * 100)}%</span>
+                                                    <span
+                                                        className="mn-pending-progress"
+                                                        style={{ width: `${Math.round(mediaSending.progress * 100)}%` }}
+                                                        aria-hidden="true"
+                                                    />
+                                                </div>
+                                            )}
+                                            {pendingUploads.map(p => {
+                                                const pct = Math.round((p.progress || 0) * 100);
+                                                return (
+                                                    <div
+                                                        key={p.key}
+                                                        className={`mn-pending-chip mn-pending-${p.status}`}
+                                                        data-status={p.status}
+                                                        role={p.status === "error" ? "alert" : "status"}
+                                                        title={p.error || p.filename}
+                                                    >
+                                                        {p.status === "uploading"
+                                                            ? <span className="mn-att-spinner" aria-hidden="true" />
+                                                            : (
+                                                                <span className="mn-pending-icon" aria-hidden="true">
+                                                                    {p.status === "error" ? <AlertIcon size={14} /> : <FileIcon size={14} />}
+                                                                </span>
+                                                            )}
+                                                        <span className="mn-pending-name">{p.filename}</span>
+                                                        <span className="mn-pending-meta">
+                                                            {p.status === "uploading"
+                                                                ? `${pct}%`
+                                                                : p.status === "error"
+                                                                    ? (p.error || "Upload failed")
+                                                                    : formatBytes(p.size)}
+                                                        </span>
+                                                        {p.status === "error" && p.file && (
+                                                            <button
+                                                                type="button"
+                                                                className="mn-link-btn mn-pending-retry"
+                                                                onClick={() => retryPending(p.key)}
+                                                            >
+                                                                Retry
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            className="mn-pending-remove"
+                                                            aria-label={`Remove ${p.filename}`}
+                                                            onClick={() => removePending(p.key)}
+                                                        >
+                                                            <XIcon size={12} />
+                                                        </button>
+                                                        {p.status === "uploading" && (
+                                                            <span
+                                                                className="mn-pending-progress"
+                                                                style={{ width: `${pct}%` }}
+                                                                aria-hidden="true"
+                                                            />
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
                                     {composerError && <div className="mn-composer-error" role="alert">{composerError}</div>}
                                     <div className="mn-composer">
                                         <Tooltip text="Attach files">
@@ -1551,12 +2030,25 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                                     type="button"
                                                     className="mn-composer-btn"
                                                     aria-label="Attach files"
-                                                    onClick={() => nativeUnavailable("Attachments")}
+                                                    onClick={() => fileInputRef.current?.click()}
                                                 >
                                                     <AttachIcon size={20} />
                                                 </button>
                                             )}
                                         </Tooltip>
+                                        <input
+                                            ref={fileInputRef}
+                                            type="file"
+                                            multiple
+                                            className="mn-hidden-input"
+                                            aria-label="Choose files to attach"
+                                            tabIndex={-1}
+                                            onChange={e => {
+                                                const input = e.currentTarget;
+                                                handleFilesPicked(input.files ? Array.from(input.files) : []);
+                                                input.value = "";
+                                            }}
+                                        />
                                         <textarea
                                             ref={composerRef}
                                             className="mn-composer-input"
@@ -1567,6 +2059,7 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                             spellCheck={false}
                                             onChange={e => handleDraftChange(e.target.value, e.currentTarget)}
                                             onKeyDown={handleComposerKeyDown}
+                                            onPaste={handleComposerPaste}
                                         />
                                         <div className="mn-composer-side">
                                             {draft.length > 1800 && (
@@ -1592,9 +2085,11 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                                     <button
                                                         {...tp}
                                                         type="button"
-                                                        className="mn-composer-btn"
+                                                        className={`mn-composer-btn${picker === "gif" ? " mn-composer-btn-active" : ""}`}
                                                         aria-label="Open GIF picker"
-                                                        onClick={() => nativeUnavailable("GIFs")}
+                                                        aria-haspopup="dialog"
+                                                        aria-expanded={picker === "gif"}
+                                                        onClick={() => togglePicker("gif")}
                                                     >
                                                         <GifIcon size={20} />
                                                     </button>
@@ -1605,9 +2100,11 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                                     <button
                                                         {...tp}
                                                         type="button"
-                                                        className="mn-composer-btn"
+                                                        className={`mn-composer-btn${picker === "sticker" ? " mn-composer-btn-active" : ""}`}
                                                         aria-label="Open sticker picker"
-                                                        onClick={() => nativeUnavailable("Stickers")}
+                                                        aria-haspopup="dialog"
+                                                        aria-expanded={picker === "sticker"}
+                                                        onClick={() => togglePicker("sticker")}
                                                     >
                                                         <StickerIcon size={20} />
                                                     </button>
@@ -1618,11 +2115,44 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                                     <button
                                                         {...tp}
                                                         type="button"
-                                                        className="mn-composer-btn"
+                                                        className={`mn-composer-btn${picker === "emoji" ? " mn-composer-btn-active" : ""}`}
                                                         aria-label="Add Emoji"
-                                                        onClick={() => nativeUnavailable("Emoji")}
+                                                        aria-haspopup="dialog"
+                                                        aria-expanded={picker === "emoji"}
+                                                        onClick={() => togglePicker("emoji")}
                                                     >
                                                         <SmileIcon size={20} />
+                                                    </button>
+                                                )}
+                                            </Tooltip>
+                                            <Tooltip text="Draw a note (markup)">
+                                                {tp => (
+                                                    <button
+                                                        {...tp}
+                                                        type="button"
+                                                        className="mn-composer-btn"
+                                                        aria-label="Open drawing editor"
+                                                        onClick={() => {
+                                                            setPicker(null);
+                                                            setShowMarkup(true);
+                                                        }}
+                                                    >
+                                                        <BrushIcon size={20} />
+                                                    </button>
+                                                )}
+                                            </Tooltip>
+                                            <Tooltip text="Record audio">
+                                                {tp => (
+                                                    <button
+                                                        {...tp}
+                                                        type="button"
+                                                        className={`mn-composer-btn${recordingSeconds !== null ? " mn-composer-btn-recording" : ""}`}
+                                                        aria-label="Record audio"
+                                                        aria-pressed={recordingSeconds !== null}
+                                                        disabled={recordingSeconds !== null}
+                                                        onClick={() => void handleRecordAudio()}
+                                                    >
+                                                        <MicIcon size={20} />
                                                     </button>
                                                 )}
                                             </Tooltip>
@@ -1633,7 +2163,13 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                                         type="button"
                                                         className="mn-send"
                                                         aria-label="Send note"
-                                                        disabled={sending || draft.trim().length === 0}
+                                                        disabled={
+                                                            sending ||
+                                                            !!mediaSending ||
+                                                            recordingSeconds !== null ||
+                                                            pendingUploads.some(p => p.status === "uploading") ||
+                                                            (draft.trim().length === 0 && !pendingUploads.some(p => p.status === "done"))
+                                                        }
                                                         onClick={() => void handleSend()}
                                                     >
                                                         <ArrowUpIcon size={20} />
@@ -1642,6 +2178,15 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                             </Tooltip>
                                         </div>
                                     </div>
+                                    {picker === "gif" && (
+                                        <GifPicker onPick={handlePickGif} onClose={() => setPicker(null)} />
+                                    )}
+                                    {picker === "emoji" && (
+                                        <EmojiPicker onPick={handlePickEmoji} onClose={() => setPicker(null)} />
+                                    )}
+                                    {picker === "sticker" && (
+                                        <StickerPicker onPick={handlePickSticker} onClose={() => setPicker(null)} />
+                                    )}
                                 </footer>
                             </div>
 
@@ -1684,9 +2229,24 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                 />
                             </div>
                         )}
+                        {showMarkup && (
+                            <MarkupModal onAttach={handleMarkupAttach} onClose={() => setShowMarkup(false)} />
+                        )}
+                        {lightbox && (
+                            <MediaLightbox
+                                url={lightbox.url}
+                                filename={lightbox.filename}
+                                onClose={() => setLightbox(null)}
+                            />
+                        )}
                     </>
                 )}
             </div>
+            {dragOver && (
+                <div className="mn-drop-overlay" aria-hidden="true">
+                    <div className="mn-drop-card">Drop files to attach</div>
+                </div>
+            )}
         </div>
     );
 }
