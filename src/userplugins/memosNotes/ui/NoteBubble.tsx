@@ -7,7 +7,8 @@ import type { Note, NotePosition } from "../types";
 import { useBubbleDrag } from "../useBubbleDrag";
 import { DEFAULT_PHYSICS } from "../physics";
 import { formatCompactTime, formatDiscordTimestamp, parseTagsInput, tagInputTokens, validateNoteText, wasEdited } from "../util";
-import AttachmentList from "./AttachmentView";
+import AttachmentList, { type LightboxImage } from "./AttachmentView";
+import { LinkEmbeds, LinkifiedText } from "./LinkText";
 
 /** Notes can be dragged across the whole conversation, so use a long 1:1 range. */
 const DRAG_PHYSICS = { ...DEFAULT_PHYSICS, maxDrag: 4000, overshoot: 120 };
@@ -46,7 +47,7 @@ export interface NoteBubbleProps {
     /** Core client used to fetch attachment bytes for inline previews. */
     client?: CoreClient;
     /** Open an image attachment in the full-screen lightbox. */
-    onOpenImage?: (media: { url: string; filename: string }) => void;
+    onOpenImage?: (media: LightboxImage) => void;
     /** When set, the note is detached from the timeline and pinned at this spot. */
     floatPos?: NotePosition;
     /** Briefly flashes the row after jumping to it from Pinned Messages. */
@@ -352,7 +353,8 @@ export default function NoteBubble(props: NoteBubbleProps) {
                             </div>
                         ) : (
                             <>
-                                <div className="mn-bubble-text">{note.content}</div>
+                                <div className="mn-bubble-text"><LinkifiedText text={note.content} /></div>
+                                <LinkEmbeds text={note.content} onOpenImage={onOpenImage} />
                                 {note.attachments && note.attachments.length > 0 && (
                                     <AttachmentList attachments={note.attachments} client={client} onOpenImage={onOpenImage} />
                                 )}

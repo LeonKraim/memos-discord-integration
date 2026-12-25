@@ -88,12 +88,15 @@ export interface MarkupModalProps {
     /** Receives the exported PNG (named like Memos drawings) to attach to the next note. */
     onAttach: (file: File) => void | Promise<void>;
     onClose: () => void;
+    /** Existing image to open as a locked background for markup (picture under the drawing). */
+    initialImage?: { blob: Blob; filename?: string } | null;
 }
 
 /** Drawing editor using the same @usememos/canvas engine as the Memos web UI. */
-export default function MarkupModal({ onAttach, onClose }: MarkupModalProps) {
+export default function MarkupModal({ onAttach, onClose, initialImage }: MarkupModalProps) {
     const canvasRef = useRef<CanvasHandle | null>(null);
     const aliveRef = useRef(true);
+    const initialImageRef = useRef<Blob | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const [tool, setTool] = useState<ToolName>("pen");
     const [color, setColor] = useState<string | null>(null);
@@ -103,6 +106,7 @@ export default function MarkupModal({ onAttach, onClose }: MarkupModalProps) {
     const [zoom, setZoom] = useState(1);
     const [error, setError] = useState("");
     const [exporting, setExporting] = useState(false);
+    const [loadingImage, setLoadingImage] = useState(!!initialImage);
     const [confirmDiscard, setConfirmDiscard] = useState(false);
     const busyRef = useRef(false);
     const Canvas = getCanvas();
@@ -134,6 +138,39 @@ export default function MarkupModal({ onAttach, onClose }: MarkupModalProps) {
     }, []);
 
     const currentColor = color ?? MARKUP_INK;
+
+    useEffect(() => {
+        if (!initialImage || initialImageRef.current === initialImage.blob) return;
+        const canvas = canvasRef.current;
+        if (!canvas) {
+            setLoadingImage(false);
+            setError("The drawing editor isn't ready yet");
+            return;
+        }
+        initialImageRef.current = initialImage.blob;
+        let cancelled = false;
+        setLoadingImage(true);
+        setError("");
+        Promise.resolve(canvas.insertImage(initialImage.blob, { background: true }))
+            .then(() => {
+                if (cancelled) return;
+                syncHistory();
+                try {
+                    const vp = canvas.getViewport();
+                    if (vp && typeof vp.zoom === "number" && Number.isFinite(vp.zoom)) setZoom(vp.zoom);
+                } catch { /* ignore */ }
+            })
+            .catch(() => {
+                if (cancelled) return;
+                setError("That image couldn't be added to the drawing");
+            })
+            .finally(() => {
+                if (!cancelled) setLoadingImage(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [initialImage, syncHistory]);
 
     function chooseTool(next: ToolName) {
         if (busyRef.current) return;
@@ -238,7 +275,7 @@ export default function MarkupModal({ onAttach, onClose }: MarkupModalProps) {
     }
 
     function insertImageFile(file: File | undefined | null) {
-        if (!file || busyRef.current) return;
+        if (!file || busyRef.current || loadingImage) return;
         setError("");
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -383,10 +420,10 @@ export default function MarkupModal({ onAttach, onClose }: MarkupModalProps) {
                         <button
                             type="button"
                             className="mn-btn mn-btn-primary mn-markup-save"
-                            disabled={exporting}
+                            disabled={exporting || loadingImage}
                             onClick={() => void handleSave()}
                         >
-                            {exporting ? "Saving…" : "Save drawing"}
+                            {exporting ? "Saving…" : loadingImage ? "Loading image…" : "Save drawing"}
                         </button>
                     </div>
                 </div>

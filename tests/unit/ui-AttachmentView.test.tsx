@@ -19,7 +19,7 @@ function att(name: string, filename: string, type: string, size = 3): NoteAttach
     return { name, filename, type, size };
 }
 
-async function readyList(attachments: NoteAttachment[], opts?: { onOpenImage?: (m: { url: string; filename: string }) => void }) {
+async function readyList(attachments: NoteAttachment[], opts?: { onOpenImage?: (m: { url: string; filename: string; attachmentName?: string }) => void }) {
     const core = makeFakeCore();
     for (const a of attachments) {
         core.addServerAttachment(a.name.replace(/^attachments\//, ""), a.filename, a.type, new Uint8Array([1, 2, 3]));
@@ -76,6 +76,7 @@ describe("AttachmentList rendering", () => {
         expect(onOpenImage).toHaveBeenCalledTimes(1);
         const media = onOpenImage.mock.calls[0][0];
         expect(media.filename).toBe("beach.jpg");
+        expect(media.attachmentName).toBe("attachments/pic");
         expect(media.url).toMatch(/^(data:image\/jpeg;base64,|blob:)/);
         expect(container.querySelector(".mn-attachments-single")).not.toBeNull();
     });
@@ -161,5 +162,22 @@ describe("MediaLightbox", () => {
 
         rerender(<MediaLightbox url="data:image/png;base64,AA==" filename="pic.png" onClose={onClose} />);
         expect(screen.getByText("pic.png")).toBeTruthy();
+    });
+
+    it("offers markup editing for any image and recovers when opening fails", async () => {
+        const onEditImage = vi.fn(async () => { throw new Error("nope"); });
+        const onClose = vi.fn();
+        render(<MediaLightbox url="data:image/png;base64,AA==" filename="pic.png" onClose={onClose} onEditImage={onEditImage} />);
+        const edit = screen.getByRole("button", { name: "Edit image with markup" });
+        expect(edit.textContent).toContain("Edit with markup");
+        fireEvent.click(edit);
+        expect(onEditImage).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect((edit as HTMLButtonElement).disabled).toBe(false));
+        expect(onClose).not.toHaveBeenCalled();
+
+        // The edit button is only offered when the host can load the image.
+        cleanup();
+        render(<MediaLightbox url="data:image/png;base64,AA==" filename="pic.png" onClose={onClose} />);
+        expect(screen.queryByRole("button", { name: "Edit image with markup" })).toBeNull();
     });
 });

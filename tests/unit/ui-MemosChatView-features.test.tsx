@@ -12,6 +12,7 @@ const markup = vi.hoisted(() => ({
     saved: false,
     readonly: false,
     exports: 0,
+    insertions: [] as Array<{ blob: Blob; opts: { background?: boolean } | undefined }>,
 }));
 
 vi.mock("../../src/userplugins/memosNotes/vendor/usememos-canvas/react.js", async () => {
@@ -36,7 +37,9 @@ vi.mock("../../src/userplugins/memosNotes/vendor/usememos-canvas/react.js", asyn
                 },
                 markSaved: () => { markup.saved = true; },
                 setReadOnly: (b: boolean) => { markup.readonly = b; },
-                insertImage: async () => {},
+                insertImage: async (blob: Blob, opts?: { background?: boolean }) => {
+                    markup.insertions.push({ blob, opts });
+                },
             }), []);
             return React.createElement("div", { "data-testid": "mock-canvas", "aria-label": props.ariaLabel });
         });
@@ -120,6 +123,7 @@ beforeEach(() => {
     markup.saved = false;
     markup.readonly = false;
     markup.exports = 0;
+    markup.insertions = [];
     vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
     installMicrophone();
 });
@@ -437,6 +441,69 @@ describe("MemosChatView media rendering", () => {
         fireEvent.keyDown(root(container), { key: "Escape" });
         expect(screen.queryByRole("dialog", { name: "Image preview: beach.png" })).toBeNull();
         expect(screen.getByRole("dialog", { name: "Memos Notes" })).toBeTruthy();
+    });
+
+    it("edits an image attachment in markup as a background and attaches the exported PNG", async () => {
+        const att = attachment("attachments/markup-pic", "beach.png", "image/png", 4);
+        const { core, container } = await loaded({ notes: [{ content: "photo", attachments: [att] }] }, c => {
+            c.addServerAttachment("markup-pic", "beach.png", "image/png", new Uint8Array([137, 80, 78, 71]));
+        });
+        fireEvent.click(await screen.findByRole("button", { name: "Open image beach.png" }));
+        const lightbox = await screen.findByRole("dialog", { name: "Image preview: beach.png" });
+        fireEvent.click(within(lightbox).getByRole("button", { name: "Edit image with markup" }));
+
+        const drawer = await screen.findByRole("dialog", { name: "Drawing editor" });
+        expect(screen.queryByRole("dialog", { name: "Image preview: beach.png" })).toBeNull();
+        await waitFor(() => expect(markup.insertions).toHaveLength(1));
+        expect(markup.insertions[0].opts).toEqual({ background: true });
+        expect(markup.insertions[0].blob).toBeInstanceOf(Blob);
+        expect(markup.insertions[0].blob.type).toBe("image/png");
+        expect(markup.insertions[0].blob.size).toBe(4);
+        expect(core.callsOf("getAttachment").length).toBeGreaterThanOrEqual(2);
+
+        const save = await within(drawer).findByRole("button", { name: "Save drawing" });
+        fireEvent.click(save);
+        await waitFor(() => expect(container.querySelector('.mn-pending-chip[data-status="done"]')?.textContent).toContain("drawing-20261225-120000.canvas.png"));
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "Drawing editor" })).toBeNull());
+        expect(markup.exports).toBe(1);
+        expect(markup.saved).toBe(true);
+        expect(core.uploads.get("up-1")).toMatchObject({ filename: "drawing-20261225-120000.canvas.png", type: "image/png" });
+    });
+
+    it("loads an image link into markup from its URL", async () => {
+        const fetchMock = vi.fn(async () => ({
+            ok: true,
+            status: 200,
+            blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }),
+        }));
+        vi.stubGlobal("fetch", fetchMock);
+        const url = "https://cdn.example.com/photo.png";
+        await loaded({ notes: [{ content: `pic ${url}` }] });
+
+        fireEvent.click(await screen.findByRole("button", { name: "Open image photo.png" }));
+        const lightbox = await screen.findByRole("dialog", { name: "Image preview: photo.png" });
+        fireEvent.click(within(lightbox).getByRole("button", { name: "Edit image with markup" }));
+
+        expect(await screen.findByRole("dialog", { name: "Drawing editor" })).toBeTruthy();
+        await waitFor(() => expect(markup.insertions).toHaveLength(1));
+        expect(fetchMock).toHaveBeenCalledWith(url);
+        expect(markup.insertions[0].opts).toEqual({ background: true });
+        expect(markup.insertions[0].blob.type).toBe("image/png");
+        expect(markup.insertions[0].blob.size).toBe(3);
+    });
+
+    it("keeps the lightbox open with an error when an image link can't be loaded for markup", async () => {
+        vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
+        const { container } = await loaded({ notes: [{ content: "pic https://cdn.example.com/photo.png" }] });
+
+        fireEvent.click(await screen.findByRole("button", { name: "Open image photo.png" }));
+        const lightbox = await screen.findByRole("dialog", { name: "Image preview: photo.png" });
+        fireEvent.click(within(lightbox).getByRole("button", { name: "Edit image with markup" }));
+
+        await waitFor(() => expect(container.querySelector(".mn-banner-error")?.textContent).toContain("Couldn't load that image for markup"));
+        expect(screen.getByRole("dialog", { name: "Image preview: photo.png" })).toBeTruthy();
+        expect(screen.queryByRole("dialog", { name: "Drawing editor" })).toBeNull();
+        expect(markup.insertions).toHaveLength(0);
     });
 
     it("renders video, audio and downloadable file attachments in notes", async () => {

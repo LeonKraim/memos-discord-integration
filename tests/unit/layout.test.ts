@@ -332,6 +332,53 @@ describe("resolveOverlaps", () => {
         }
     });
 
+    it("local mode only pushes notes overlapping the moving rect and ignores pre-existing overlaps", () => {
+        const moving = rect(0, 0, 100, 40);
+        const others = [
+            { id: "hit", rect: rect(0, 30, 100, 40) },
+            // These two are already stacked on each other, far from the moving rect.
+            { id: "pileA", rect: rect(400, 400, 100, 40) },
+            { id: "pileB", rect: rect(400, 400, 100, 40) },
+        ];
+        const { moved, unresolved } = resolveOverlaps(moving, others, { w: 800, h: 900 }, NOTE_GAP, 4, {
+            repack: false,
+            local: true,
+        });
+        expect(Object.keys(moved)).toEqual(["hit"]);
+        expect(unresolved).toEqual([]);
+        expect(rectsOverlap({ ...others[0].rect, ...moved.hit }, moving, NOTE_GAP)).toBe(false);
+        // The unrelated stack stays exactly where it was.
+        expect(moved.pileA).toBeUndefined();
+        expect(moved.pileB).toBeUndefined();
+    });
+
+    it("local mode stays fast when many notes are pre-stacked at one spot", () => {
+        const moving = rect(10, 10, 100, 40);
+        const others = [
+            { id: "hit", rect: rect(10, 30, 100, 40) },
+            ...Array.from({ length: 60 }, (_, i) => ({
+                id: `stack${i}`,
+                rect: rect(500, 500, 300, 48),
+            })),
+        ];
+        const t0 = performance.now();
+        const { moved, unresolved } = resolveOverlaps(moving, others, { w: 1273, h: 838, pad: 8 }, 20, 4, {
+            repack: false,
+            local: true,
+        });
+        const elapsed = performance.now() - t0;
+        expect(Object.keys(moved)).toEqual(["hit"]);
+        expect(unresolved).toEqual([]);
+        expect(elapsed).toBeLessThan(100);
+    });
+
+    it("local mode reports an overlapping note as unresolved when it cannot fit", () => {
+        const moving = rect(100, 100, 400, 300);
+        const others = [{ id: "big", rect: rect(100, 100, 400, 300) }];
+        const { unresolved } = resolveOverlaps(moving, others, { w: 600, h: 520, pad: 8 }, NOTE_GAP, 4, { local: true });
+        expect(unresolved).toEqual(["big"]);
+    });
+
     it("packs seeded dense 8-10 note layouts that have room, within a tight time budget", () => {
         const bounds = { w: 600, h: 520, pad: 8 };
         const gap = 10;

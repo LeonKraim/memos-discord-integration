@@ -34,9 +34,11 @@ Run this after installing, updating, or changing the plugin/core. Use a few obvi
 - [ ] Click the **Sticker** button → sticker packs and tabs appear; clicking a sticker sends it as an SVG image attachment.
 - [ ] Click the **Emoji** button → categories, search and emoji grid; clicking an emoji inserts it into the draft at the caret (with a space when needed) and closes the picker.
 - [ ] Click the **Draw** button → Memos drawing editor opens with tools, colors, stroke widths, hand-drawn toggle, undo/redo, zoom and insert-image; **Save drawing** exports a `drawing-<date>-<time>.canvas.png` attachment into the pending chips; closing a dirty drawing asks before discarding and Escape closes only one layer at a time.
+- [ ] Open any image (an image attachment or a linked image preview) in the lightbox → an **Edit with markup** button sits over the image; click it → the lightbox closes and the Memos drawing editor opens with that image loaded as a locked background (Save shows "Loading image…" until it is ready); draw on it, **Save drawing** → the annotated PNG lands in the composer as a pending chip and the editor closes; if the image can't be loaded, an error banner appears and the lightbox stays open.
 - [ ] Click the **Record audio** button (first use may ask for microphone permission) → a recording bar shows elapsed time with **Stop** and **Cancel**; Stop creates a `voice-note-<date>-<time>.webm` (or `.m4a`/`.ogg` depending on codec) attachment chip; Cancel discards it; microphone denial or unsupported browsers show a clear inline message. Sending is blocked while recording.
 - [ ] Pending chips show "Sending GIF/Sticker" progress while media downloads/uploads; Escape closes pickers one layer at a time (picker → lightbox → etc.) without closing the note pane.
-- [ ] Rearranging feels rounded: dropped/pushed notes glide into place and float repositioning eases, while dragging itself stays direct with no lag.
+- [ ] Send a note containing a link (e.g. a YouTube `watch?v=…` URL, a direct `.png` image URL, or a `.mp4`/`.mp3` URL) → the URL text is a clickable link that opens in a new tab, direct image links show an inline image preview that opens the lightbox on click, video/audio links show inline players, and YouTube links show a thumbnail card that swaps to an inline player when clicked. Media never autoplays (only GIFs animate on their own); a video/audio player waits for its own play button. Links/embeds don't start a drag when clicked or dragged; a broken image preview hides itself.
+- [ ] Rearranging stays put and feels direct: dragged notes follow the pointer with no lag; dropped/pushed notes ease into place; moving or resizing the window never makes bubbles rearrange on their own.
 
 ## Conversation behaviour
 
@@ -47,13 +49,13 @@ Run this after installing, updating, or changing the plugin/core. Use a few obvi
 
 ## Floating bubbles
 
-- [ ] Drag a note by any non-button part of its whole rect (bubble text, author name/header, avatar, tag row, action-rail background) → the whole note row follows the pointer with a floaty spring tilt; while dragging, neighbouring notes are only preview-shifted and snap back if you cancel. Buttons/tags still click normally and never start a drag.
-- [ ] Drop a note near the right/bottom edge or while the conversation is scrolled → it stays inside the visible conversation area with padding; it never clips off-screen.
-- [ ] Drop a note onto/next to others → while dragging, neighbours only preview-shift (fast, no freezing); on drop, notes within the dragged note's whole rect plus 20 px padding are pushed away radially in every direction (away from the dragged note, up/down/sideways and diagonally, not only down vertically); pushes blocked by a viewport edge slide along another axis or to the nearest free spot; no two notes overlap, even when several floating notes are packed tightly (on drop a global packing solver repacks all floating notes overlap-free inside the visible area, and the drop settles promptly); if there is genuinely not enough room, a toast/banner says so. A detached note (pinned or not) is drawn once at its spot; pinned detached notes do not duplicate or leave an empty Pinned heading.
-- [ ] Send a new note while some notes float → the new note always appends vertically at the bottom of the conversation flow.
+- [ ] Drag a note by any non-button part of its whole rect (bubble text, author name/header, avatar, tag row, action-rail background) → the whole note row follows the pointer with a floaty spring tilt; while dragging, other detached notes are only preview-shifted and snap back if you cancel. Buttons/tags/links still click normally and never start a drag. Dragging feels smooth (no per-move lag).
+- [ ] Drop a note near the right/bottom edge or while the conversation is scrolled → the dropped note lands inside the visible conversation area with padding; it never clips off-screen.
+- [ ] Drop a note onto/next to other detached notes → while dragging, those detached neighbours only preview-shift; on drop, detached notes within the dragged note's whole rect plus 20 px padding are pushed away (in any direction the room allows) and timeline notes stay put. If there is genuinely not enough room, a toast/banner says so. A detached note (pinned or not) is drawn once at its spot; pinned detached notes do not duplicate or leave an empty Pinned heading.
+- [ ] Send a new note while some notes float → the new note always appends vertically at the bottom of the conversation flow; existing floating notes don't move.
 - [ ] Drag a note back to the original spot (tiny movement) → treated as a click, stays in the flow.
 - [ ] Put a detached note back (tool button, context menu, or "Put back in conversation") → it returns to its timeline position.
-- [ ] Resize the Discord window, toggle Members, or scroll a floating note out of view → floating notes are re-clamped back into view.
+- [ ] Resize the Discord window, toggle Members, scroll, or wait for the next poll → floating notes stay exactly where you put them; their saved positions don't change and nothing is rearranged automatically. Moving a note after a resize only moves that note (and pushes overlapping detached notes if any).
 - [ ] Switch away and back, or restart Discord → detached positions are restored.
 
 ## Backups, settings, persistence

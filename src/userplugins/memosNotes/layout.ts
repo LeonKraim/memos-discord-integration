@@ -492,6 +492,12 @@ function solvePacking(
 export interface ResolveOverlapsOptions {
     /** Allow the global repack solver when greedy pushes cannot clear everything. */
     repack?: boolean;
+    /**
+     * Only move notes that overlap the moving rect; existing overlaps between
+     * other notes are left alone (keeps dragging local and fast even when
+     * older saved positions are already stacked/overlapping).
+     */
+    local?: boolean;
 }
 
 export function resolveOverlaps(
@@ -505,6 +511,47 @@ export function resolveOverlaps(
     const original = others.map(o => ({ id: o.id, rect: { ...o.rect } }));
     const current = others.map(o => ({ id: o.id, rect: { ...o.rect } }));
     const b: Bounds = { w: bounds.w, h: bounds.h, pad: bounds.pad ?? 8, top: bounds.top ?? 0 };
+    if (opts.local) {
+        // Only notes touching the moving rect are pushed. Pre-existing overlaps
+        // among other notes (e.g. older saved positions) are ignored so a drag
+        // never cascades across the whole screen.
+        const active = current.map((_, i) => rectsOverlap(moving, original[i].rect, gap));
+        if (!active.some(Boolean)) return { moved: {}, unresolved: [] };
+        for (let pass = 0; pass < passes; pass++) {
+            let changed = false;
+            for (let i = 0; i < current.length; i++) {
+                if (!active[i]) continue;
+                const item = current[i];
+                const obstacles: LayoutRect[] = [moving];
+                for (let j = 0; j < current.length; j++) {
+                    if (j !== i) obstacles.push(current[j].rect);
+                }
+                const next = settleNote(item.rect, obstacles, b, gap);
+                if (next.x !== Math.round(item.rect.x) || next.y !== Math.round(item.rect.y)) {
+                    item.rect.x = next.x;
+                    item.rect.y = next.y;
+                    changed = true;
+                }
+            }
+            if (!changed) break;
+        }
+        const unresolved: string[] = [];
+        for (let i = 0; i < current.length; i++) {
+            if (!active[i]) continue;
+            let bad = rectsOverlap(moving, current[i].rect, gap);
+            for (let j = 0; !bad && j < current.length; j++) {
+                if (j !== i && rectsOverlap(current[i].rect, current[j].rect, gap)) bad = true;
+            }
+            if (bad) unresolved.push(current[i].id);
+        }
+        const moved: Record<string, { x: number; y: number }> = {};
+        for (let i = 0; i < current.length; i++) {
+            if (current[i].rect.x !== original[i].rect.x || current[i].rect.y !== original[i].rect.y) {
+                moved[current[i].id] = { x: current[i].rect.x, y: current[i].rect.y };
+            }
+        }
+        return { moved, unresolved };
+    }
     for (let pass = 0; pass < passes; pass++) {
         let changed = false;
         for (let i = 0; i < current.length; i++) {

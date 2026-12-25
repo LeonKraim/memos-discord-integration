@@ -28,7 +28,7 @@ import {
     XIcon,
 } from "../icons";
 import type { CoreStatus, Note, NoteAttachment, NotePosition, NotePositions, PublicSettings } from "../types";
-import { NOTE_GAP, resolveOverlaps, type LayoutRect } from "../layout";
+import { resolveOverlaps, type LayoutRect } from "../layout";
 import {
     applyLocalEdit,
     collectTags,
@@ -43,10 +43,11 @@ import {
     toggleTagInput,
     validateNoteText,
 } from "../util";
-import { MediaLightbox } from "./AttachmentView";
+import { MediaLightbox, type LightboxImage } from "./AttachmentView";
 import {
     MAX_ATTACHMENTS_PER_NOTE,
     MAX_ATTACHMENT_BYTES,
+    base64ToBytes,
     formatBytes,
     guessMimeFromName,
     sanitizeUploadFilename,
@@ -97,18 +98,21 @@ export const DRAG_DETACH_THRESHOLD = 6;
  */
 export const DRAG_PUSH_PAD = 20;
 
-/** Visual-only displacement of neighbours while a drag is in progress. */
+/** Visual-only displacement of floating neighbours while a drag is in progress. */
 interface DragPreview {
     id: string;
     deltas: Record<string, { dx: number; dy: number }>;
 }
 
-function samePreview(a: DragPreview | null, id: string, deltas: Record<string, { dx: number; dy: number }>): boolean {
-    if (!a || a.id !== id) return false;
-    const aKeys = Object.keys(a.deltas);
-    const bKeys = Object.keys(deltas);
-    if (aKeys.length !== bKeys.length) return false;
-    return bKeys.every(k => a.deltas[k] && a.deltas[k].dx === deltas[k].dx && a.deltas[k].dy === deltas[k].dy);
+/** Layout measurements captured once when a drag starts (no per-move DOM reads). */
+interface DragGeometry {
+    id: string;
+    base: NotePosition;
+    rowW: number;
+    rowH: number;
+    clampBounds: PositionBounds;
+    layoutBounds: { w: number; h: number; top: number };
+    others: Array<{ id: string; rect: LayoutRect }>;
 }
 
 /**
@@ -256,13 +260,12 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const [banner, setBanner] = useState<Banner | null>(null);
     const [showSettings, setShowSettings] = useState(false);
     const [retrying, setRetrying] = useState(false);
-    const [layoutTick, setLayoutTick] = useState(0);
-    const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
     const [highlightedId, setHighlightedId] = useState<string | null>(null);
     const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
     const [picker, setPicker] = useState<PickerKind>(null);
     const [showMarkup, setShowMarkup] = useState(false);
-    const [lightbox, setLightbox] = useState<{ url: string; filename: string } | null>(null);
+    const [markupImage, setMarkupImage] = useState<{ blob: Blob; filename: string } | null>(null);
+    const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
     const [mediaSending, setMediaSending] = useState<MediaSending | null>(null);
     const [recordingSeconds, setRecordingSeconds] = useState<number | null>(null);
     const [dragOver, setDragOver] = useState(false);
@@ -282,7 +285,8 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const lastVisibleCountRef = useRef(0);
     const positionsRef = useRef<NotePositions>({});
     const positionsLoadedRef = useRef(false);
-    const dragBaseRef = useRef<Record<string, NotePosition | undefined>>({});
+    const dragGeomRef = useRef<DragGeometry | null>(null);
+    const previewRef = useRef<DragPreview | null>(null);
     const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingJumpRef = useRef<string | null>(null);
     const pendingRef = useRef<PendingUpload[]>([]);
@@ -366,14 +370,6 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
             disposedRef.current = true;
         };
     }, [refresh, pollMs]);
-
-    // Re-check collisions whenever Discord's window changes size.
-    useEffect(() => {
-        if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
-        const onResize = () => setLayoutTick(t => t + 1);
-        window.addEventListener("resize", onResize);
-        return () => window.removeEventListener("resize", onResize);
-    }, []);
 
     // Keep the DM-list row sorted by the newest note, like a normal conversation.
     useEffect(() => {
@@ -474,54 +470,6 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         const el = scrollRef.current;
         if (el) el.scrollTop = el.scrollHeight;
     }, [visible.length, loaded]);
-
-    // Notes in the vertical conversation flow (new sends, un-dragged notes,
-    // notes returned from floating) must never be covered by floating notes.
-    // Slide any floating note they land on out of the way. New notes always
-    // join the vertical flow, wherever older notes were dragged.
-    useEffect(() => {
-        if (!loaded) return;
-        const inner = innerRef.current;
-        if (!inner) return;
-        const bounds = layoutBounds();
-        const timelineRects: LayoutRect[] = [];
-        const floating: Array<{ id: string; rect: LayoutRect }> = [];
-        for (const rowEl of inner.querySelectorAll<HTMLElement>(".mn-bubble-row")) {
-            const id = rowEl.getAttribute("data-note-id");
-            if (!id) continue;
-            const rect = rectOfRow(rowEl, id);
-            if (!rect) continue;
-            if (rowEl.classList.contains("mn-bubble-row-floating")) floating.push({ id, rect });
-            else timelineRects.push(rect);
-        }
-        if (floating.length === 0) return;
-        // Keep every floating note inside the visible conversation area with
-        // padding after layout changes (resize, member list toggle, etc.).
-        const moved: Record<string, NotePosition> = {};
-        for (const f of floating) {
-            const clamped = clampNotePosition({ x: f.rect.x, y: f.rect.y }, positionBounds(f.rect.w, f.rect.h));
-            if (clamped.x !== f.rect.x || clamped.y !== f.rect.y) {
-                moved[f.id] = clamped;
-                f.rect.x = clamped.x;
-                f.rect.y = clamped.y;
-            }
-        }
-        if (timelineRects.length > 0) {
-            const remaining = floating.map(f => ({ id: f.id, rect: { ...f.rect } }));
-            for (const tr of timelineRects) {
-                const res = resolveOverlaps(tr, remaining, bounds, NOTE_GAP).moved;
-                for (const [id, pos] of Object.entries(res)) {
-                    moved[id] = pos;
-                    const r = remaining.find(x => x.id === id);
-                    if (r) {
-                        r.rect.x = pos.x;
-                        r.rect.y = pos.y;
-                    }
-                }
-            }
-        }
-        if (applyMovedPositions(moved)) void persistPositions(positionsRef.current);
-    }, [visible, positions, loaded, layoutTick]);
 
     const replaceNote = useCallback((note: Note) => {
         setNotes(prev => {
@@ -908,6 +856,48 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         addFiles([file]);
     }
 
+    function closeMarkup() {
+        setShowMarkup(false);
+        setMarkupImage(null);
+    }
+
+    async function loadImageForMarkup(media: LightboxImage): Promise<Blob> {
+        if (media.attachmentName && client) {
+            const res = await client.getAttachment(media.attachmentName);
+            if (!res.ok) throw new Error(res.error.message || "Couldn't load that image for markup");
+            const data = res.value.attachment;
+            const mime = data.type || guessMimeFromName(data.filename || media.filename) || "image/png";
+            const bytes = base64ToBytes(data.content || "");
+            return new Blob([bytes as unknown as BlobPart], { type: mime });
+        }
+        let response: Response;
+        try {
+            response = await fetch(media.url);
+        } catch {
+            throw new Error("Couldn't load that image for markup");
+        }
+        if (!response.ok) throw new Error("Couldn't load that image for markup");
+        const blob = await response.blob();
+        if (blob.type && !blob.type.startsWith("image/")) throw new Error("That link isn't an image");
+        return blob;
+    }
+
+    async function handleEditLightboxImage() {
+        const media = lightbox;
+        if (!media) return;
+        try {
+            const blob = await loadImageForMarkup(media);
+            if (disposedRef.current) return;
+            setLightbox(null);
+            setPicker(null);
+            setMarkupImage({ blob, filename: media.filename });
+            setShowMarkup(true);
+        } catch (err) {
+            if (disposedRef.current) return;
+            notify(err instanceof Error && err.message ? err.message : "Couldn't load that image for markup", "error");
+        }
+    }
+
     function handleRootDragOver(e: ReactDragEvent<HTMLDivElement>) {
         if (!hasFileTransfer(e.dataTransfer)) return;
         e.preventDefault();
@@ -1194,116 +1184,119 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     }
 
     /**
+     * Capture the dragged note's geometry and every floating neighbour once
+     * at drag start, so pointer moves never re-read the DOM.
+     */
+    function buildDragGeometry(note: Note): DragGeometry | null {
+        const rowEl = findRowEl(note.id);
+        const inner = innerRef.current;
+        if (!rowEl || !inner) return null;
+        const existing = positionsRef.current[note.id];
+        const base = existing ? { x: existing.x, y: existing.y } : { x: rowEl.offsetLeft, y: rowEl.offsetTop };
+        const rowW = existing ? rowEl.offsetWidth : measureRowWidth(rowEl);
+        const rowH = rowEl.offsetHeight;
+        const others: Array<{ id: string; rect: LayoutRect }> = [];
+        for (const el of inner.querySelectorAll<HTMLElement>(".mn-bubble-row-floating")) {
+            const id = el.getAttribute("data-note-id");
+            if (!id || id === note.id) continue;
+            const pos = positionsRef.current[id];
+            const w = el.offsetWidth;
+            const h = el.offsetHeight;
+            if (!pos || w <= 0 || h <= 0) continue;
+            others.push({ id, rect: { x: pos.x, y: pos.y, w, h } });
+        }
+        return {
+            id: note.id,
+            base,
+            rowW,
+            rowH,
+            clampBounds: positionBounds(rowW, rowH),
+            layoutBounds: layoutBounds(),
+            others,
+        };
+    }
+
+    function getDragGeometry(note: Note): DragGeometry | null {
+        if (dragGeomRef.current && dragGeomRef.current.id === note.id) return dragGeomRef.current;
+        const geom = buildDragGeometry(note);
+        dragGeomRef.current = geom;
+        return geom;
+    }
+
+    /**
      * Clamp a live drag offset so the visual bubble stays inside the visible
      * conversation area with padding while the pointer keeps moving.
      */
     function constrainDragOffset(note: Note, offset: { x: number; y: number }): { x: number; y: number } {
-        const rowEl = findRowEl(note.id);
-        if (!rowEl) return offset;
-        const existing = positionsRef.current[note.id];
-        const base = existing ?? dragBaseRef.current[note.id] ?? { x: rowEl.offsetLeft, y: rowEl.offsetTop };
-        const rowW = existing ? rowEl.offsetWidth : measureRowWidth(rowEl);
-        const rowH = rowEl.offsetHeight;
-        if (rowW <= 0 || rowH <= 0) return offset;
-        const clamped = clampNotePosition({ x: base.x + offset.x, y: base.y + offset.y }, positionBounds(rowW, rowH));
-        return { x: clamped.x - base.x, y: clamped.y - base.y };
-    }
-
-    /** Current content-relative rect of a note row (floating or in the timeline flow). */
-    function rectOfRow(rowEl: HTMLElement, id: string): LayoutRect | null {
-        const floating = rowEl.classList.contains("mn-bubble-row-floating");
-        const pos = positionsRef.current[id];
-        const x = floating && pos ? pos.x : rowEl.offsetLeft;
-        const y = floating && pos ? pos.y : rowEl.offsetTop;
-        const w = floating ? rowEl.offsetWidth : measureRowWidth(rowEl);
-        const h = rowEl.offsetHeight;
-        if (w <= 0 || h <= 0) return null;
-        return { x, y, w, h };
+        const geom = getDragGeometry(note);
+        if (!geom) return offset;
+        if (geom.rowW <= 0 || geom.rowH <= 0) return offset;
+        const clamped = clampNotePosition({ x: geom.base.x + offset.x, y: geom.base.y + offset.y }, geom.clampBounds);
+        return { x: clamped.x - geom.base.x, y: clamped.y - geom.base.y };
     }
 
     /**
-     * Push every other note out of the way of `moving`. Notes that were in the
-     * vertical flow get detached to a floating spot on commit; floating notes
-     * slide aside. The push zone is the dragged note's whole rect padded by
-     * DRAG_PUSH_PAD. Returns the new positions and the pixel deltas that
-     * pre-visualise the push while the pointer is still held down.
+     * Visual-only displacement of floating neighbours: written straight to
+     * the DOM (no React render per pointer move) and never persisted.
      */
-    function pushNotesAway(
-        moving: LayoutRect,
-        movingId: string,
-        onlyFloating = false,
-        allowRepack = true,
-    ): { moved: Record<string, NotePosition>; deltas: Record<string, { dx: number; dy: number }>; unresolved: string[] } {
-        const inner = innerRef.current;
-        if (!inner) return { moved: {}, deltas: {}, unresolved: [] };
-        const others: Array<{ id: string; rect: LayoutRect }> = [];
-        for (const rowEl of inner.querySelectorAll<HTMLElement>(".mn-bubble-row")) {
-            const id = rowEl.getAttribute("data-note-id");
-            if (!id || id === movingId) continue;
-            if (onlyFloating && !rowEl.classList.contains("mn-bubble-row-floating")) continue;
-            const rect = rectOfRow(rowEl, id);
-            if (rect) others.push({ id, rect });
-        }
-        if (others.length === 0) return { moved: {}, deltas: {}, unresolved: [] };
-        const { moved, unresolved } = resolveOverlaps(moving, others, layoutBounds(), DRAG_PUSH_PAD, 4, { repack: allowRepack });
-        const deltas: Record<string, { dx: number; dy: number }> = {};
-        for (const [id, pos] of Object.entries(moved)) {
-            const origin = others.find(o => o.id === id)?.rect;
-            if (!origin) continue;
-            deltas[id] = { dx: pos.x - origin.x, dy: pos.y - origin.y };
-        }
-        return { moved, deltas, unresolved };
-    }
-
-    function applyMovedPositions(moved: Record<string, NotePosition>): boolean {
-        const keys = Object.keys(moved);
-        if (keys.length === 0) return false;
-        const next = { ...positionsRef.current };
-        let changed = false;
-        for (const id of keys) {
-            const cur = next[id];
-            if (!cur || cur.x !== moved[id].x || cur.y !== moved[id].y) {
-                next[id] = moved[id];
-                changed = true;
+    function setDragPreview(noteId: string, deltas: Record<string, { dx: number; dy: number }>) {
+        const prev = previewRef.current;
+        if (prev) {
+            for (const id of Object.keys(prev.deltas)) {
+                if (id in deltas) continue;
+                const el = findRowEl(id);
+                if (!el) continue;
+                el.style.transform = "";
+                el.setAttribute("data-preview-pushed", "false");
             }
         }
-        if (!changed) return false;
-        positionsRef.current = next;
-        setPositions(next);
-        return true;
+        for (const [id, d] of Object.entries(deltas)) {
+            if (d.dx === 0 && d.dy === 0) continue;
+            const el = findRowEl(id);
+            if (!el) continue;
+            el.style.transform = `translate3d(${d.dx}px, ${d.dy}px, 0)`;
+            el.setAttribute("data-preview-pushed", "true");
+        }
+        previewRef.current = Object.keys(deltas).length > 0 ? { id: noteId, deltas } : null;
     }
 
-    // While a note is dragged, neighbours only preview the push: their saved
-    // positions stay untouched until the note is actually dropped.
+    function clearDragPreview(_noteId: string) {
+        const prev = previewRef.current;
+        if (!prev) return;
+        for (const id of Object.keys(prev.deltas)) {
+            const el = findRowEl(id);
+            if (!el) continue;
+            el.style.transform = "";
+            el.setAttribute("data-preview-pushed", "false");
+        }
+        previewRef.current = null;
+    }
+
+    // While a note is dragged, floating neighbours only preview the push:
+    // their saved positions stay untouched until the note is actually dropped.
+    // Timeline notes are never moved or detached by someone else's drag.
     function handleBubbleDragMove(note: Note, offset: { x: number; y: number }) {
         if (Math.hypot(offset.x, offset.y) < DRAG_DETACH_THRESHOLD) {
-            setDragPreview(prev => (prev && prev.id === note.id ? null : prev));
+            clearDragPreview(note.id);
             return;
         }
-        const rowEl = findRowEl(note.id);
-        const inner = innerRef.current;
-        if (!rowEl || !inner) return;
-        const existing = positionsRef.current[note.id];
-        if (!existing && !dragBaseRef.current[note.id]) {
-            dragBaseRef.current[note.id] = { x: rowEl.offsetLeft, y: rowEl.offsetTop };
+        const geom = getDragGeometry(note);
+        if (!geom) return;
+        if (geom.rowW <= 0 || geom.rowH <= 0) return;
+        if (geom.others.length === 0) {
+            clearDragPreview(note.id);
+            return;
         }
-        const base = existing ?? dragBaseRef.current[note.id]!;
-        const rowW = existing ? rowEl.offsetWidth : measureRowWidth(rowEl);
-        const rowH = rowEl.offsetHeight;
-        if (rowW <= 0 || rowH <= 0) return;
-        const moving: LayoutRect = { x: base.x + offset.x, y: base.y + offset.y, w: rowW, h: rowH };
-        // Preview only runs fast greedy pushes; the global repack solver runs
-        // once when the note is dropped (or when the layout settles).
-        const { deltas } = pushNotesAway(moving, note.id, false, false);
-        setDragPreview(prev => {
-            if (Object.keys(deltas).length === 0) return prev && prev.id === note.id ? null : prev;
-            if (samePreview(prev, note.id, deltas)) return prev;
-            return { id: note.id, deltas };
-        });
-    }
-
-    function clearDragPreview(noteId: string) {
-        setDragPreview(prev => (prev && prev.id === noteId ? null : prev));
+        const moving: LayoutRect = { x: geom.base.x + offset.x, y: geom.base.y + offset.y, w: geom.rowW, h: geom.rowH };
+        // Fast greedy preview only; no global repack while the pointer moves,
+        // and only notes touching the dragged bubble preview a push.
+        const { moved } = resolveOverlaps(moving, geom.others, geom.layoutBounds, DRAG_PUSH_PAD, 4, { repack: false, local: true });
+        const deltas: Record<string, { dx: number; dy: number }> = {};
+        for (const [id, pos] of Object.entries(moved)) {
+            const origin = geom.others.find(o => o.id === id)?.rect;
+            if (origin) deltas[id] = { dx: pos.x - origin.x, dy: pos.y - origin.y };
+        }
+        setDragPreview(note.id, deltas);
     }
 
     function handleBubbleDrop(note: Note, _clientX: number, _clientY: number, offset?: { x: number; y: number }): boolean {
@@ -1311,20 +1304,24 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         const dy = offset?.y ?? 0;
         // Tiny pointer jitter is a click, not a drag: spring back to the same spot.
         if (Math.hypot(dx, dy) < DRAG_DETACH_THRESHOLD) {
-            dragBaseRef.current[note.id] = undefined;
+            dragGeomRef.current = null;
             clearDragPreview(note.id);
             return false;
         }
-        const rowEl = findRowEl(note.id);
-        const inner = innerRef.current;
-        if (!rowEl || !inner) return false;
-        const existing = positionsRef.current[note.id];
-        const base = existing ?? dragBaseRef.current[note.id] ?? { x: rowEl.offsetLeft, y: rowEl.offsetTop };
-        const rowW = existing ? rowEl.offsetWidth : measureRowWidth(rowEl);
-        const rowH = rowEl.offsetHeight;
-        const clamped = clampNotePosition({ x: base.x + dx, y: base.y + dy }, positionBounds(rowW, rowH));
-        const { moved, unresolved } = pushNotesAway({ x: clamped.x, y: clamped.y, w: rowW, h: rowH }, note.id);
-        dragBaseRef.current[note.id] = undefined;
+        const geom = getDragGeometry(note);
+        if (!geom) return false;
+        const clamped = clampNotePosition({ x: geom.base.x + dx, y: geom.base.y + dy }, geom.clampBounds);
+        const { moved, unresolved } = geom.others.length > 0 && geom.rowW > 0 && geom.rowH > 0
+            ? resolveOverlaps(
+                { x: clamped.x, y: clamped.y, w: geom.rowW, h: geom.rowH },
+                geom.others,
+                geom.layoutBounds,
+                DRAG_PUSH_PAD,
+                4,
+                { repack: false, local: true },
+            )
+            : { moved: {}, unresolved: [] };
+        dragGeomRef.current = null;
         clearDragPreview(note.id);
         const next = { ...positionsRef.current, ...moved, [note.id]: clamped };
         positionsRef.current = next;
@@ -1364,7 +1361,7 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         }
         if (showMarkup) {
             e.stopPropagation();
-            setShowMarkup(false);
+            closeMarkup();
             return;
         }
         if (editingId) {
@@ -1562,12 +1559,11 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                 onOpenImage={media => setLightbox(media)}
                 highlighted={highlightedId === note.id}
                 floatPos={floatPos}
-                previewDelta={dragPreview && dragPreview.id !== note.id ? dragPreview.deltas[note.id] : undefined}
                 onReleasePosition={handleReleasePosition}
                 onDragMove={offset => handleBubbleDragMove(note, offset)}
                 constrainDrag={offset => constrainDragOffset(note, offset)}
                 onDragEnd={() => {
-                    dragBaseRef.current[note.id] = undefined;
+                    dragGeomRef.current = null;
                     clearDragPreview(note.id);
                 }}
                 onDrop={(clientX, clientY, offset) => handleBubbleDrop(note, clientX, clientY, offset)}
@@ -1706,7 +1702,6 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                                 aria-pressed={showMembers}
                                                 onClick={() => {
                                                     setShowMembers(v => !v);
-                                                    setLayoutTick(t => t + 1);
                                                 }}
                                             >
                                                 <UsersIcon size={20} />
@@ -2134,6 +2129,7 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                                         aria-label="Open drawing editor"
                                                         onClick={() => {
                                                             setPicker(null);
+                                                            setMarkupImage(null);
                                                             setShowMarkup(true);
                                                         }}
                                                     >
@@ -2230,13 +2226,18 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                             </div>
                         )}
                         {showMarkup && (
-                            <MarkupModal onAttach={handleMarkupAttach} onClose={() => setShowMarkup(false)} />
+                            <MarkupModal
+                                onAttach={handleMarkupAttach}
+                                onClose={closeMarkup}
+                                initialImage={markupImage}
+                            />
                         )}
                         {lightbox && (
                             <MediaLightbox
                                 url={lightbox.url}
                                 filename={lightbox.filename}
                                 onClose={() => setLightbox(null)}
+                                onEditImage={handleEditLightboxImage}
                             />
                         )}
                     </>

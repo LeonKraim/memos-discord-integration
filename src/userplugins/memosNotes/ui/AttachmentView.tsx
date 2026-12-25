@@ -1,6 +1,6 @@
 import { useEffect, useState } from "@webpack/common";
 import type { CoreClient } from "../client";
-import { DownloadIcon, FileIcon } from "../icons";
+import { BrushIcon, DownloadIcon, FileIcon } from "../icons";
 import type { NoteAttachment } from "../types";
 import { attachmentKind, base64ToBytes, formatBytes, guessMimeFromName } from "./attachmentUtils";
 
@@ -122,10 +122,17 @@ function useAttachmentMedia(name: string, type: string, client?: CoreClient) {
     return { state, reload };
 }
 
+export interface LightboxImage {
+    url: string;
+    filename: string;
+    /** Memos attachment name when the image is a note attachment (lets markup load the original bytes). */
+    attachmentName?: string;
+}
+
 export interface AttachmentListProps {
     attachments: NoteAttachment[];
     client?: CoreClient;
-    onOpenImage?: (media: { url: string; filename: string }) => void;
+    onOpenImage?: (media: LightboxImage) => void;
 }
 
 export default function AttachmentList({ attachments, client, onOpenImage }: AttachmentListProps) {
@@ -151,7 +158,7 @@ function AttachmentItem({
 }: {
     attachment: NoteAttachment;
     client?: CoreClient;
-    onOpenImage?: (media: { url: string; filename: string }) => void;
+    onOpenImage?: (media: LightboxImage) => void;
 }) {
     const filename = attachment.filename || "attachment";
     const { state, reload } = useAttachmentMedia(attachment.name, attachment.type, client);
@@ -197,7 +204,7 @@ function AttachmentItem({
                         aria-label={`Open image ${filename}`}
                         onClick={e => {
                             e.stopPropagation();
-                            onOpenImage({ url, filename });
+                            onOpenImage({ url, filename, attachmentName: attachment.name });
                         }}
                     >
                         {img}
@@ -256,7 +263,14 @@ function AttachmentItem({
 }
 
 /** Full-screen image preview opened from a note image. */
-export function MediaLightbox({ url, filename, onClose }: { url: string; filename: string; onClose: () => void }) {
+export function MediaLightbox({ url, filename, onClose, onEditImage }: {
+    url: string;
+    filename: string;
+    onClose: () => void;
+    /** Open this image in the markup editor (background for drawing/annotation). */
+    onEditImage?: () => void | Promise<void>;
+}) {
+    const [editing, setEditing] = useState(false);
     useEffect(() => {
         if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
         const onKey = (e: KeyboardEvent) => {
@@ -269,6 +283,18 @@ export function MediaLightbox({ url, filename, onClose }: { url: string; filenam
         window.addEventListener("keydown", onKey, true);
         return () => window.removeEventListener("keydown", onKey, true);
     }, [onClose]);
+
+    async function startEditing() {
+        if (editing || !onEditImage) return;
+        setEditing(true);
+        try {
+            await onEditImage();
+        } catch {
+            /* the host reports failures and keeps the lightbox open */
+        } finally {
+            setEditing(false);
+        }
+    }
 
     return (
         <div
@@ -283,6 +309,21 @@ export function MediaLightbox({ url, filename, onClose }: { url: string; filenam
             <button type="button" className="mn-lightbox-close" aria-label="Close image preview" onClick={onClose}>
                 ×
             </button>
+            {onEditImage && (
+                <button
+                    type="button"
+                    className="mn-lightbox-edit"
+                    aria-label="Edit image with markup"
+                    disabled={editing}
+                    onClick={e => {
+                        e.stopPropagation();
+                        void startEditing();
+                    }}
+                >
+                    <BrushIcon size={15} />
+                    <span>{editing ? "Opening markup…" : "Edit with markup"}</span>
+                </button>
+            )}
             <img className="mn-lightbox-img" src={url} alt={filename} onClick={e => e.stopPropagation()} />
             <div className="mn-lightbox-caption">{filename}</div>
         </div>

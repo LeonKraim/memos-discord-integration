@@ -12,6 +12,8 @@ const mock = vi.hoisted(() => ({
     exportPng: async (): Promise<Blob> => new Blob(["png-bytes"], { type: "image/png" }),
     lastProps: null as any,
     inserted: [] as string[],
+    insertCalls: [] as Array<{ blob: Blob; opts: { background?: boolean; at?: [number, number] } | undefined }>,
+    insertImpl: null as null | ((blob: Blob, opts?: { background?: boolean }) => Promise<unknown>),
 }));
 
 vi.mock("../../src/userplugins/memosNotes/vendor/usememos-canvas/react.js", async () => {
@@ -34,7 +36,12 @@ vi.mock("../../src/userplugins/memosNotes/vendor/usememos-canvas/react.js", asyn
                 exportPng: () => mock.exportPng(),
                 markSaved: () => mock.calls.push("saved"),
                 setReadOnly: (b: boolean) => mock.calls.push(`readonly:${b}`),
-                insertImage: (f: File) => { mock.calls.push(`insert:${f.name}`); mock.inserted.push(f.name); return Promise.resolve(); },
+                insertImage: (f: File, opts?: { background?: boolean }) => {
+                    mock.insertCalls.push({ blob: f, opts });
+                    mock.calls.push(`insert:${f.name}`);
+                    mock.inserted.push(f.name);
+                    return mock.insertImpl ? mock.insertImpl(f, opts) : Promise.resolve();
+                },
             }), []);
             return React.createElement("div", {
                 className: props.className,
@@ -60,6 +67,8 @@ beforeEach(() => {
     mock.calls = [];
     mock.lastProps = null;
     mock.inserted = [];
+    mock.insertCalls = [];
+    mock.insertImpl = null;
     mock.exportPng = async () => new Blob(["png-bytes"], { type: "image/png" });
 });
 
@@ -201,6 +210,33 @@ describe("MarkupModal", () => {
             fireEvent.change(input, { target: { files: [file] } });
         });
         expect(mock.inserted).toEqual(["diagram.png"]);
+    });
+
+    it("opens an existing image as a locked background for markup", async () => {
+        let finishInsert: (value: unknown) => void = () => {};
+        mock.insertImpl = () => new Promise(resolve => { finishInsert = resolve; });
+        const blob = new Blob(["image-bytes"], { type: "image/png" });
+        render(<MarkupModal onAttach={vi.fn()} onClose={vi.fn()} initialImage={{ blob, filename: "photo.png" }} />);
+
+        expect(mock.insertCalls).toHaveLength(1);
+        expect(mock.insertCalls[0].blob).toBe(blob);
+        expect(mock.insertCalls[0].opts).toEqual({ background: true });
+        expect(screen.getByRole("button", { name: "Loading image…" })).toHaveProperty("disabled", true);
+
+        await act(async () => {
+            finishInsert("image-1");
+            await Promise.resolve();
+        });
+        expect(await screen.findByRole("button", { name: "Save drawing" })).toHaveProperty("disabled", false);
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("shows an error when the background image cannot be loaded", async () => {
+        mock.insertImpl = () => Promise.reject(new Error("bad image"));
+        render(<MarkupModal onAttach={vi.fn()} onClose={vi.fn()} initialImage={{ blob: new Blob(["x"]), filename: "bad.png" }} />);
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("That image couldn't be added to the drawing");
+        expect(screen.getByRole("button", { name: "Save drawing" })).toHaveProperty("disabled", false);
     });
 
     it("asks before discarding a dirty drawing and closes immediately when clean", () => {

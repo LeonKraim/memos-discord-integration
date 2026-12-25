@@ -104,6 +104,38 @@ describe("NoteBubble rendering", () => {
         expect(container.querySelector(".mn-tags")).toBeNull();
     });
 
+    it("renders URLs as clickable links with a YouTube media card", () => {
+        const url = "https://www.youtube.com/watch?v=_wYypJeDQ3k&list=RDZUvGLxnqCaY&index=5";
+        const { container } = render(<NoteBubble {...makeProps({}, { content: `listen ${url}`, tags: [] })} />);
+        const link = screen.getByRole("link", { name: url }) as HTMLAnchorElement;
+        expect(link.getAttribute("href")).toBe(url);
+        expect(link.getAttribute("target")).toBe("_blank");
+        expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+        expect(link.hasAttribute("data-no-drag")).toBe(true);
+        const play = screen.getByRole("button", { name: "Play YouTube video _wYypJeDQ3k" });
+        expect(container.querySelector(".mn-embed-youtube")).toBeTruthy();
+        fireEvent.click(play);
+        const frame = container.querySelector("iframe.mn-embed-yt-frame") as HTMLIFrameElement;
+        expect(frame.getAttribute("src")).toBe("https://www.youtube.com/embed/_wYypJeDQ3k?rel=0");
+        expect(frame.getAttribute("src")).not.toContain("autoplay");
+    });
+
+    it("opens a direct image link in the lightbox and does not drag from links", () => {
+        const onOpenImage = vi.fn();
+        const { container } = render(
+            <NoteBubble {...makeProps({ onOpenImage }, { content: "pic https://cdn.example.com/cat.png", tags: [] })} />,
+        );
+        const row = container.querySelector(".mn-bubble-row") as HTMLElement;
+        const link = screen.getByRole("link", { name: "https://cdn.example.com/cat.png" });
+        fireEvent.pointerDown(link, { clientX: 10, clientY: 10, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 80, clientY: 90 });
+        fireEvent.pointerUp(window);
+        expect(row.className).not.toContain("mn-bubble-row-dragging");
+        expect(row.style.transform).toBe("");
+        fireEvent.click(screen.getByRole("button", { name: "Open image cat.png" }));
+        expect(onOpenImage).toHaveBeenCalledWith({ url: "https://cdn.example.com/cat.png", filename: "cat.png" });
+    });
+
     it("shows edited, pinned badge, time title, and pending sync", () => {
         const createdAt = new Date(NOW_MS - 60_000).toISOString();
         const updatedAt = new Date(NOW_MS - 10_000).toISOString();

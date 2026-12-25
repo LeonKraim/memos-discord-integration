@@ -164,7 +164,7 @@ describe("free positioning of notes", () => {
         expect(row(container, "a").style.top).toBe("8px");
     });
 
-    it("re-clamps floating notes into view when the layout changes", async () => {
+    it("leaves floating notes stationary when the window resizes", async () => {
         const { container, core } = await loaded({
             ...threeNotes(),
             positions: { b: { x: 700, y: 900 } },
@@ -175,12 +175,15 @@ describe("free positioning of notes", () => {
             window.dispatchEvent(new Event("resize"));
             await Promise.resolve();
         });
-        expect(core.positions.b).toEqual({ x: 492, y: 332 }); // 800-300-8, 400-60-8
-        expect(row(container, "b").style.left).toBe("492px");
-        expect(row(container, "b").style.top).toBe("332px");
+        // Saved placement is in content coordinates and is not rewritten by
+        // screen size or aspect ratio changes.
+        expect(core.positions.b).toEqual({ x: 700, y: 900 });
+        expect(core.callsOf("saveNotePositions")).toEqual([]);
+        expect(row(container, "b").style.left).toBe("700px");
+        expect(row(container, "b").style.top).toBe("900px");
     });
 
-    it("re-clamps floating notes when the member list toggles", async () => {
+    it("leaves floating notes stationary when the member list toggles", async () => {
         const { container, core } = await loaded({
             ...threeNotes(),
             positions: { b: { x: 600, y: 20 } },
@@ -191,8 +194,44 @@ describe("free positioning of notes", () => {
         await act(async () => {
             fireEvent.click(toggle);
         });
-        expect(core.positions.b).toEqual({ x: 292, y: 20 }); // 600-300-8
-        expect(row(container, "b").style.left).toBe("292px");
+        expect(core.positions.b).toEqual({ x: 600, y: 20 });
+        expect(row(container, "b").style.left).toBe("600px");
+    });
+
+    it("does not rearrange other bubbles when a bubble is moved after a resize", async () => {
+        const { container, core } = await loaded({
+            notes: [
+                { id: "a", content: "first", createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "b", content: "second", createdAt: "2026-12-24T10:01:00.000Z" },
+                { id: "c", content: "third", createdAt: "2026-12-24T10:02:00.000Z" },
+            ] as Array<Partial<Note> & { content: string; id: string }>,
+            positions: {
+                b: { x: 520, y: 80 },
+                c: { x: 520, y: 260 },
+            },
+        });
+        // Resize to a much smaller window; stored placements stay untouched.
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 700, scrollH: 900, clientH: 420 });
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 });
+        mockLayout(container, "c", { left: 0, top: 0, w: 300, h: 60 });
+        await act(async () => {
+            window.dispatchEvent(new Event("resize"));
+            await Promise.resolve();
+        });
+        expect(core.positions).toEqual({ b: { x: 520, y: 80 }, c: { x: 520, y: 260 } });
+        expect(core.callsOf("saveNotePositions")).toEqual([]);
+
+        // Now move the timeline note somewhere clear of both floating notes.
+        await drag(container, "a", { x: 100, y: 100 }, { x: 80, y: 120 });
+        expect(core.positions).toEqual({
+            a: { x: 96, y: 140 },
+            b: { x: 520, y: 80 },
+            c: { x: 520, y: 260 },
+        });
+        expect(row(container, "b").style.left).toBe("520px");
+        expect(row(container, "b").style.top).toBe("80px");
+        expect(row(container, "c").style.left).toBe("520px");
+        expect(row(container, "c").style.top).toBe("260px");
     });
 
     it("moves an already floating note relative to its saved position", async () => {
@@ -327,6 +366,41 @@ describe("notes never overlap", () => {
         ]);
     });
 
+    it("does not push or preview an unrelated stack of overlapping notes", async () => {
+        const { container, core } = await loaded({
+            notes: [
+                { id: "a", content: "first", createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "b", content: "second", createdAt: "2026-12-24T10:01:00.000Z" },
+                { id: "c", content: "third", createdAt: "2026-12-24T10:02:00.000Z" },
+                { id: "d", content: "fourth", createdAt: "2026-12-24T10:03:00.000Z" },
+            ] as Array<Partial<Note> & { content: string; id: string }>,
+            positions: {
+                b: { x: 200, y: 100 },
+                c: { x: 500, y: 400 },
+                d: { x: 500, y: 400 },
+            },
+        });
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        for (const id of ["b", "c", "d"]) {
+            mockLayout(container, id, { left: 0, top: 0, w: 300, h: 60 });
+        }
+
+        fireEvent.pointerDown(bubble(container, "a"), { clientX: 100, clientY: 100, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 284, clientY: 180 });
+        expect(row(container, "b").getAttribute("data-preview-pushed")).toBe("true");
+        expect(row(container, "c").getAttribute("data-preview-pushed")).toBe("false");
+        expect(row(container, "d").getAttribute("data-preview-pushed")).toBe("false");
+        expect(row(container, "c").style.transform).toBe("");
+        expect(row(container, "d").style.transform).toBe("");
+
+        await act(async () => {
+            fireEvent.pointerUp(window);
+        });
+        expect(core.positions.b).toEqual({ x: 200, y: 180 });
+        expect(core.positions.c).toEqual({ x: 500, y: 400 });
+        expect(core.positions.d).toEqual({ x: 500, y: 400 });
+    });
+
     it("only fake-moves notes during the drag and commits them when the note is placed down", async () => {
         const { container, core } = await loaded({
             notes: [
@@ -408,7 +482,7 @@ describe("notes never overlap", () => {
         expect(core.positions.b).toEqual({ x: 386, y: 100 });
     });
 
-    it("slides a floating note off the timeline when a note in the flow appears under it", async () => {
+    it("keeps a floating note exactly where it was placed when the layout changes or notes arrive", async () => {
         const { container, core } = await loaded({
             notes: [
                 { id: "a", content: "first", createdAt: "2026-12-24T10:00:00.000Z" },
@@ -418,14 +492,18 @@ describe("notes never overlap", () => {
         });
         mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
         mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 });
-        // A layout pass (e.g. window resize) re-checks collisions with real sizes.
+        // A resize/reflow pass must not move detached notes.
         await act(async () => {
             window.dispatchEvent(new Event("resize"));
             await Promise.resolve();
         });
-        // b overlapped timeline note a at (16,20); it is now pushed below it.
-        expect(core.positions.b).toEqual({ x: 16, y: 90 });
-        expect(row(container, "b").style.top).toBe("90px");
+        await act(async () => {
+            await new Promise(resolve => setTimeout(resolve, 30));
+        });
+        expect(core.positions.b).toEqual({ x: 16, y: 20 });
+        expect(core.callsOf("saveNotePositions")).toEqual([]);
+        expect(row(container, "b").style.left).toBe("16px");
+        expect(row(container, "b").style.top).toBe("20px");
     });
 
     it("always appends a new note to the vertical flow, even when the last note was dragged away", async () => {

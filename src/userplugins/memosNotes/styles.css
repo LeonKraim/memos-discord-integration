@@ -969,7 +969,6 @@
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
-    will-change: transform;
     /* Pivot near the note content (Discord's x=72 content column) so the tilt
        stays subtle even though the row spans the full conversation width. */
     transform-origin: 72px 60%;
@@ -996,7 +995,6 @@
     max-width: 100%;
     pointer-events: auto;
     z-index: 3;
-    will-change: left, top, transform;
     transition:
         left 0.34s cubic-bezier(0.22, 1, 0.36, 1),
         top 0.34s cubic-bezier(0.22, 1, 0.36, 1),
@@ -1025,6 +1023,7 @@
     cursor: grabbing;
     scale: 1.03;
     filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.5));
+    will-change: transform;
 }
 
 /* Flash when jumping to a note from the Pinned Messages menu. */
@@ -1192,6 +1191,166 @@
     -webkit-line-clamp: 5;
     line-clamp: 5;
     overflow: hidden;
+}
+
+.mn-link {
+    color: var(--mn-link, #00a8fc);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.mn-link:hover {
+    text-decoration: underline;
+}
+
+.mn-embeds {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    max-width: 420px;
+}
+
+.mn-embed {
+    max-width: 100%;
+}
+
+.mn-embed-image {
+    display: flex;
+}
+
+.mn-embed-img-btn {
+    display: block;
+    max-width: 100%;
+    padding: 0;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    overflow: hidden;
+    cursor: zoom-in;
+    transition: box-shadow 0.16s ease;
+}
+
+.mn-embed-img-btn:hover {
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+.mn-embed-img {
+    display: block;
+    width: auto;
+    height: auto;
+    max-width: 360px;
+    max-height: 300px;
+    border-radius: 10px;
+    background: var(--mn-bg-lowest, rgba(0, 0, 0, 0.2));
+    object-fit: contain;
+}
+
+.mn-embed-video-wrap,
+.mn-embed-audio {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px;
+    border-radius: 10px;
+    border: 1px solid var(--mn-border-subtle);
+    background: var(--mn-surface);
+    color: var(--mn-text);
+    font-size: 12px;
+}
+
+.mn-embed-video {
+    display: block;
+    width: 100%;
+    max-width: 360px;
+    max-height: 300px;
+    border-radius: 8px;
+    background: #000;
+}
+
+.mn-embed-audio-el {
+    display: block;
+    width: 100%;
+    min-width: 240px;
+    max-width: 360px;
+}
+
+.mn-embed-caption {
+    color: var(--mn-muted);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mn-embed-youtube {
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--mn-border-subtle);
+    background: #000;
+}
+
+.mn-embed-yt-card {
+    position: relative;
+    display: block;
+    width: 100%;
+    max-width: 360px;
+    padding: 0;
+    border: none;
+    background: #000;
+    cursor: pointer;
+    overflow: hidden;
+}
+
+.mn-embed-yt-thumb {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+}
+
+.mn-embed-yt-play {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    display: grid;
+    place-items: center;
+    width: 52px;
+    height: 52px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.65);
+    color: #fff;
+    font-size: 20px;
+    padding-left: 3px;
+    transition: background 0.14s ease, transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mn-embed-yt-card:hover .mn-embed-yt-play {
+    background: var(--mn-brand, #5865f2);
+    transform: translate(-50%, -50%) scale(1.08);
+}
+
+.mn-embed-yt-label {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.7);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.mn-embed-yt-frame {
+    display: block;
+    width: 100%;
+    max-width: 360px;
+    aspect-ratio: 16 / 9;
+    border: none;
+    background: #000;
 }
 
 .mn-bubble-fade {
@@ -2312,6 +2471,34 @@
 
 .mn-lightbox-close:hover {
     background: rgba(255, 255, 255, 0.22);
+}
+
+.mn-lightbox-edit {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 17px;
+    background: rgba(255, 255, 255, 0.12);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.14s ease;
+}
+
+.mn-lightbox-edit:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.22);
+}
+
+.mn-lightbox-edit:disabled {
+    opacity: 0.6;
+    cursor: default;
 }
 
 /* ---------- Composer pickers (GIF, emoji, stickers) ---------- */
