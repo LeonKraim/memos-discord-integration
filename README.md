@@ -1,4 +1,7 @@
 # Memos Notes — Discord × Memos
+<img width="1818" height="1001" alt="image" src="https://github.com/user-attachments/assets/b7c7c752-8737-4ccc-b166-121dc8e4f460" />
+
+<img width="1888" height="920" alt="image" src="https://github.com/user-attachments/assets/7fff4d6c-d98d-4960-a436-50cffb156e6d" />
 
 A Vencord userplugin plus a small local service that turns a private Discord DM-style conversation into **Memos** notes.
 
