@@ -87,6 +87,9 @@ describe("plugin util parity with shared", () => {
             "#C++ #--- #&& #Ᲊ #l·l #foo‿bar", "#tag's #users' #rock''roll #O’Brien #OʼBrien",
             "#A‍B #A‌B #A️B #café", "#test🚀 #test👁️ #family👨‍👩‍👧‍👦", "#*️⃣ #‼️ #🫯 #♥ #♥️ #🏻 #️⃣ #first#️⃣",
             "#R&amp;D #R&D &#35;tag &#x23;tag", "\\#escaped #real", "#one,two #one:two",
+            "[#label](https://x.test/#frag) #out", "[a #in ![alt #img](u#i)](v#l) #out",
+            "$#math$ #out", "[x]: /u#frag\n#out", "inline `#code` #out",
+            "#tag1/subtag/subtag2", "#a/b/c #a/b #a", "> #quote", "- #item", "| #cell |\n|---|",
         ];
         for (const t of [...texts, ...extra]) {
             expect(extractTags(t), JSON.stringify(t)).toEqual(sharedExtract(t));

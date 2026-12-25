@@ -1068,18 +1068,63 @@ class MarkdownAnalyzer {
         return -1;
     }
 
+    private resolveLinkAt(text: string, bracketPos: number): number {
+        if (text[bracketPos] !== "[") return -1;
+        const close = findLabelClosure(text, bracketPos + 1);
+        if (close < 0 || close - bracketPos - 1 > 999) return -1;
+        if (text[close + 1] === "(") {
+            const end = this.parseInlineLink(text, close + 1);
+            if (end > 0) return end;
+        }
+        if (text[close + 1] === "[") {
+            const refClose = findLabelClosure(text, close + 2);
+            if (refClose >= 0) {
+                let refLabel = text.slice(close + 2, refClose);
+                if (refLabel.trim().length === 0) refLabel = text.slice(bracketPos + 1, close);
+                const key = normalizeLabel(refLabel);
+                if (key.length > 0 && this.defs.has(key)) return refClose + 1;
+            }
+        }
+        const shortcut = text.slice(bracketPos + 1, close);
+        const key = normalizeLabel(shortcut);
+        if (key.length > 0 && this.defs.has(key)) return close + 1;
+        return -1;
+    }
+
+    // Whether a successful inline node starts at p and therefore splits the
+    // literal text node that the post-parse GFM linkifier scans.
+    private inlineNodeStartsAt(text: string, p: number): boolean {
+        const c = text[p];
+        if (c === "`") {
+            let opener = 0;
+            while (p + opener < text.length && text[p + opener] === "`") opener++;
+            let pos = p + opener;
+            while (pos < text.length) {
+                if (text[pos] === "`") {
+                    let run = 0;
+                    while (pos + run < text.length && text[pos + run] === "`") run++;
+                    if (run === opener) return true;
+                    pos += run;
+                } else pos++;
+            }
+            return false;
+        }
+        if (c === "<") {
+            return this.matchAngleAutolink(text, p) > 0 || this.matchInlineHtml(text, p) > 0;
+        }
+        if (c === "!") return text[p + 1] === "[" && this.resolveLinkAt(text, p + 1) > 0;
+        if (c === "[") return this.resolveLinkAt(text, p) > 0;
+        return false;
+    }
+
     private matchGfmUrl(text: string, start: number, inlineMode: boolean): number {
         let limit = text.length;
         if (!inlineMode) {
             // Post-parse GFM linkification is limited to a single literal text
-            // node; inline nodes (links, images, code spans, raw HTML) split it.
+            // node; successful inline nodes (links, images, code spans, raw
+            // HTML) split it, while failed/literal syntax merges back in.
             for (let p = start + 1; p < limit; p++) {
-                const c = text[p];
-                if (c === "`" || c === "[" || (c === "!" && text[p + 1] === "[")) {
-                    limit = p;
-                    break;
-                }
-                if (c === "<" && (this.matchAngleAutolink(text, p) > 0 || this.matchInlineHtml(text, p) > 0)) {
+                if (this.inlineNodeStartsAt(text, p)) {
                     limit = p;
                     break;
                 }

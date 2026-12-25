@@ -79,10 +79,49 @@ describe("plugin rewriteTags keeps the real grammar intact", () => {
 
     it("toggles hierarchical and emoji tags in text and tag inputs", () => {
         expect(toggleTagInText("note", "project/2024")).toBe("note #project/2024");
-        expect(toggleTagInText("note #project/2024", "project/2024")).toBe("note");
-        expect(toggleTagInText("#project/2024", "project/2024")).toBe("");
+        // Removing a child keeps the implied parent tag; removing a parent
+        // removes descendant tokens so Memos no longer extracts the parent.
+        expect(toggleTagInText("note #project/2024", "project/2024")).toBe("note #project");
+        expect(toggleTagInText("note #project/2024", "project")).toBe("note");
+        expect(toggleTagInText("#project/2024", "project/2024")).toBe("#project");
         expect(toggleTagInText("note", "test🚀")).toBe("note #test🚀");
         expect(toggleTagInput("#a/b", "a/b")).toBe("");
         expect(toggleTagInput("#a/b", "c/d")).toBe("#a/b #c/d");
+    });
+
+    it("round-trips server hierarchy tags without mutating content", () => {
+        for (const [content, tags] of [
+            ["plan #project/2024 launch", ["project", "project/2024"]],
+            ["#a/b/c #project/2024", ["a", "a/b", "a/b/c", "project", "project/2024"]],
+            ["plain note", []],
+        ] as const) {
+            const result = rewriteTags(content, tags);
+            expect(result).toBe(content);
+            expect(extractTags(result)).toEqual(tags);
+        }
+    });
+
+    it("keeps, replaces and removes hierarchical tags sanely", () => {
+        expect(rewriteTags("plan #project/2024 launch", ["project"]))
+            .toBe("plan #project launch");
+        expect(rewriteTags("plan #project launch", ["project/2024"]))
+            .toBe("plan #project launch #project/2024");
+        expect(rewriteTags("plan #project #project/2024 launch", ["project"]))
+            .toBe("plan #project launch");
+        expect(rewriteTags("plan #a/b #a/c", ["a"])).toBe("plan #a");
+    });
+
+    it("protects markdown link labels, destinations and reference definitions", () => {
+        const content = "[docs #guide](https://x.test/#frag) and #real\n\n[ref]: /u#frag";
+        expect(extractTags(content)).toEqual(["real"]);
+        expect(rewriteTags(content, ["real"])).toBe(content);
+        expect(rewriteTags(content, ["real", "extra"]))
+            .toBe("[docs #guide](https://x.test/#frag) and #real\n\n[ref]: /u#frag\n\n#extra");
+        expect(rewriteTags(content, []))
+            .toBe("[docs #guide](https://x.test/#frag) and\n\n[ref]: /u#frag");
+        const linked = "[#label](https://x.test/#frag)";
+        expect(extractTags(linked)).toEqual([]);
+        expect(rewriteTags(linked, [])).toBe(linked);
+        expect(rewriteTags(linked, ["real"])).toBe("[#label](https://x.test/#frag) #real");
     });
 });

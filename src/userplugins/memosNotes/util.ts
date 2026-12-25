@@ -6,6 +6,7 @@
 import { MAX_NOTE_BYTES, MAX_NOTE_CHARS, type Note } from "./types";
 
 import { MEMOS_EMOJI_MAX_UNITS, MEMOS_EMOJI_SEQUENCES, MEMOS_EMOJI_STARTERS } from "./memosEmojiTable";
+import { expandTagHierarchy, markdownTagExclusions } from "./tagMarkdown";
 
 export interface NoteLike {
     id: string;
@@ -358,17 +359,21 @@ function scanTagAt(src: string, pos: number): { tag: string; end: number } | nul
     return { tag: hit.value, end: hit.end };
 }
 
-/** Remove fenced code blocks, inline code, and URLs before scanning for tags. */
-function stripNonTagRegions(content: string): string {
-    let out = content;
-    out = out.replace(/```[\s\S]*?```/g, " ");
-    out = out.replace(/`[^`\n]*`/g, " ");
-    out = out.replace(/https?:\/\/\S+/g, " ");
-    return out;
+/** Replace markdown regions Memos never extracts tags from with spaces. */
+function maskNonTagRegions(content: string): string {
+    const exclusions = markdownTagExclusions(content);
+    if (exclusions.length === 0) return content;
+    const chars = content.split("");
+    for (const range of exclusions) {
+        for (let i = range.start; i < range.end && i < chars.length; i++) {
+            if (chars[i] !== "\n") chars[i] = " ";
+        }
+    }
+    return chars.join("");
 }
 
 export function extractTags(content: string): string[] {
-    const src = stripNonTagRegions(content);
+    const src = maskNonTagRegions(content);
     const tags: string[] = [];
     const seen = new Set<string>();
     for (let pos = 0; pos < src.length;) {
@@ -396,9 +401,13 @@ export function extractTags(content: string): string[] {
             pos++;
             continue;
         }
-        if (hit.value.length > 0 && !seen.has(hit.value)) {
-            seen.add(hit.value);
-            tags.push(hit.value);
+        if (hit.value.length > 0) {
+            for (const tag of expandTagHierarchy([hit.value])) {
+                if (!seen.has(tag)) {
+                    seen.add(tag);
+                    tags.push(tag);
+                }
+            }
         }
         pos = hit.end;
     }
@@ -406,86 +415,137 @@ export function extractTags(content: string): string[] {
 }
 
 interface TextRange { start: number; end: number; }
+interface TagToken { start: number; end: number; tag: string; }
 
-/** Spans ignored by tag parsing: fenced code, inline code and URLs. */
-function nonTagRanges(content: string): TextRange[] {
-    const ranges: TextRange[] = [];
-    const add = (re: RegExp) => {
-        re.lastIndex = 0;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(content))) {
-            if (m[0].length === 0) { re.lastIndex++; continue; }
-            const start = m.index;
-            const end = start + m[0].length;
-            if (ranges.some(r => start < r.end && end > r.start)) continue;
-            ranges.push({ start, end });
+function collectTagTokens(content: string, ranges: readonly TextRange[]): TagToken[] {
+    const tokens: TagToken[] = [];
+    let pos = 0;
+    const scan = (from: number, to: number) => {
+        for (let i = from; i < to;) {
+            if (content[i] === "#") {
+                const hit = scanTagAt(content, i);
+                if (hit && hit.end <= to) {
+                    tokens.push({ start: i, end: hit.end, tag: hit.tag });
+                    i = hit.end;
+                    continue;
+                }
+            }
+            i++;
         }
     };
-    add(/```[\s\S]*?```/g);
-    add(/`[^`\n]*`/g);
-    add(/https?:\/\/\S+/g);
-    return ranges.sort((a, b) => a.start - b.start);
+    for (const r of ranges) {
+        if (r.start > pos) scan(pos, r.start);
+        pos = Math.max(pos, r.end);
+    }
+    if (pos < content.length) scan(pos, content.length);
+    return tokens;
 }
 
-function rewritePlainTags(text: string, wanted: Set<string>): string {
+function longestWantedAncestor(tag: string, wanted: Set<string>): string | null {
+    let sep = tag.lastIndexOf("/");
+    while (sep > 0) {
+        const parent = tag.slice(0, sep);
+        if (wanted.has(parent)) return parent;
+        sep = tag.lastIndexOf("/", sep - 1);
+    }
+    return null;
+}
+
+/**
+ * Rewrite a note's content so its `#tags` match `nextTags`: kept tags stay in
+ * place, removed tokens are deleted (or shortened to a kept ancestor tag),
+ * and genuinely missing tags are appended. Regions that Memos' markdown
+ * parser excludes from tag extraction (code, math, HTML, links, reference
+ * definitions, raw URLs) are never touched.
+ */
+export function rewriteTags(content: string, nextTags: readonly string[]): string {
+    // Hierarchical tags always imply their parents on the Memos server.
+    const wanted = new Set(expandTagHierarchy(nextTags));
+    const ranges = markdownTagExclusions(content);
+    const tokens = collectTagTokens(content, ranges);
+
+    const actions = new Map<number, { end: number; replacement: string | null }>();
+    const provided = new Set<string>();
+    for (const tok of tokens) {
+        if (wanted.has(tok.tag)) {
+            for (const t of expandTagHierarchy([tok.tag])) provided.add(t);
+        }
+    }
+    for (const tok of tokens) {
+        if (wanted.has(tok.tag)) continue;
+        const ancestor = longestWantedAncestor(tok.tag, wanted);
+        if (ancestor && !provided.has(ancestor)) {
+            actions.set(tok.start, { end: tok.end, replacement: `#${ancestor}` });
+            for (const t of expandTagHierarchy([ancestor])) provided.add(t);
+        } else {
+            actions.set(tok.start, { end: tok.end, replacement: null });
+        }
+    }
+
     let out = "";
-    for (let i = 0; i < text.length;) {
-        if (text[i] === "#") {
-            const hit = scanTagAt(text, i);
-            if (hit) {
-                if (wanted.has(hit.tag)) {
-                    out += text.slice(i, hit.end);
-                    i = hit.end;
+    let pos = 0;
+    const applyRange = (from: number, to: number) => {
+        for (let i = from; i < to;) {
+            const action = actions.get(i);
+            if (action) {
+                if (action.replacement !== null) {
+                    out += action.replacement;
                 } else {
-                    // Remove the tag token and tidy a space on one side so
-                    // removing a tag never leaves a trailing/doubled space.
-                    let next = hit.end;
+                    // Remove the tag token and tidy one adjacent space so
+                    // removing a tag never leaves a doubled/trailing space.
+                    let next = action.end;
                     const prev = out.length > 0 ? out[out.length - 1] : "";
-                    const after = text[next];
+                    const after = content[next];
                     if (prev === " ") {
-                        if (after === " ") {
-                            next++;
-                        } else if (after === undefined || after === "\n" || after === "\r") {
-                            out = out.slice(0, -1);
-                        }
+                        if (after === " ") next++;
+                        else if (after === undefined || after === "\n" || after === "\r") out = out.slice(0, -1);
                     } else if (out.length === 0 && after === " ") {
                         next++;
                     }
                     i = next;
                 }
+                i = Math.max(i, action.end);
                 continue;
             }
+            out += content[i];
+            i++;
         }
-        out += text[i];
-        i++;
+    };
+    for (const r of ranges) {
+        applyRange(pos, r.start);
+        out += content.slice(r.start, r.end);
+        pos = r.end;
+    }
+    applyRange(pos, content.length);
+
+    const present = new Set(extractTags(out));
+    for (const tag of nextTags) {
+        if (present.has(tag)) continue;
+        out = appendTagSafely(out, tag, present);
+        for (const t of expandTagHierarchy([tag])) present.add(t);
     }
     return out;
 }
 
 /**
- * Rewrite a note's content so its `#tags` match `nextTags`: kept tags stay in
- * place, removed tags are deleted from the text, and new tags are appended.
- * Code spans and URLs are never touched.
+ * Append `#tag` where Memos will actually parse it as a tag without changing
+ * how existing text parses (e.g. never turn a reference definition line into
+ * plain text, and never land inside an unclosed code fence).
  */
-export function rewriteTags(content: string, nextTags: readonly string[]): string {
-    const wanted = new Set(nextTags);
-    const ranges = nonTagRanges(content);
-    let out = "";
-    let pos = 0;
-    for (const r of ranges) {
-        out += rewritePlainTags(content.slice(pos, r.start), wanted);
-        out += content.slice(r.start, r.end);
-        pos = r.end;
-    }
-    out += rewritePlainTags(content.slice(pos), wanted);
-    const present = new Set(extractTags(out));
-    for (const tag of nextTags) {
-        if (present.has(tag)) continue;
-        const trimmed = out.replace(/[ \t]+$/, "");
-        out = trimmed.length > 0 ? `${trimmed} #${tag}` : `#${tag}`;
-        present.add(tag);
-    }
-    return out;
+function appendTagSafely(content: string, tag: string, before: Set<string>): string {
+    const allowed = new Set(before);
+    for (const t of expandTagHierarchy([tag])) allowed.add(t);
+    const valid = (candidate: string): boolean => {
+        const got = extractTags(candidate);
+        return got.every(t => allowed.has(t)) && [...allowed].every(t => got.includes(t));
+    };
+    const trimmed = content.replace(/[ \t]+$/, "");
+    const inline = trimmed.length > 0 ? `${trimmed} #${tag}` : `#${tag}`;
+    if (valid(inline)) return inline;
+    const block = content.length > 0 ? `${content}\n\n#${tag}` : `#${tag}`;
+    if (valid(block)) return block;
+    const prepended = content.length > 0 ? `#${tag}\n\n${content}` : `#${tag}`;
+    return prepended;
 }
 
 /** Raw tag tokens from an input such as "#work, ideas" (leading hashes stripped). */
@@ -511,10 +571,12 @@ export function toggleTagInput(raw: string, tag: string): string {
 export function toggleTagInText(content: string, tag: string): string {
     const tags = extractTags(content);
     if (!tags.includes(tag)) {
-        const trimmed = content.replace(/[ \t]+$/, "");
-        return trimmed.length > 0 ? `${trimmed} #${tag}` : `#${tag}`;
+        return appendTagSafely(content, tag, new Set(tags));
     }
-    return rewriteTags(content, tags.filter(t => t !== tag)).replace(/^[ \t]+|[ \t]+$/g, "");
+    // Memos hierarchy tags: removing a parent requires removing descendant
+    // tokens too, since `#parent/child` always implies `#parent`.
+    const remaining = tags.filter(t => t !== tag && !t.startsWith(tag + "/"));
+    return rewriteTags(content, remaining).replace(/^[ \t]+|[ \t]+$/g, "");
 }
 
 /** Parse the tag input ("work, ideas" or "#work #ideas") into validated tag names. */

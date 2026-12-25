@@ -47,17 +47,26 @@ describe("shared/tags extractTags", () => {
         expect(extractTags("#тег")).toEqual(["тег"]);
     });
 
-    it("parses hierarchical slash tags", () => {
-        expect(extractTags("#tag1/subtag")).toEqual(["tag1/subtag"]);
-        expect(extractTags("#tag1/subtag/subtag2")).toEqual(["tag1/subtag/subtag2"]);
-        expect(extractTags("#project/2024.")).toEqual(["project/2024"]);
-        expect(extractTags("#work-log/2024/q1")).toEqual(["work-log/2024/q1"]);
+    it("parses hierarchical slash tags and expands parent tags like Memos", () => {
+        expect(extractTags("#tag1/subtag")).toEqual(["tag1", "tag1/subtag"]);
+        expect(extractTags("#tag1/subtag/subtag2")).toEqual(["tag1", "tag1/subtag", "tag1/subtag/subtag2"]);
+        expect(extractTags("#project/2024.")).toEqual(["project", "project/2024"]);
+        expect(extractTags("#work-log/2024/q1")).toEqual(["work-log", "work-log/2024", "work-log/2024/q1"]);
         expect(extractTags("#book/")).toEqual(["book"]);
         expect(extractTags("#book//fiction")).toEqual(["book"]);
-        expect(extractTags("#book/fiction/")).toEqual(["book/fiction"]);
+        expect(extractTags("#book/fiction/")).toEqual(["book", "book/fiction"]);
         expect(extractTags("#/book")).toEqual([]);
         expect(extractTags("foo/́bar #x")).toEqual(["x"]);
-        expect(extractTags("#foo/́bar")).toEqual(["foo/bar"]);
+        expect(extractTags("#foo/́bar")).toEqual(["foo", "foo/bar"]);
+    });
+
+    it("excludes tags in markdown links, code, math, HTML and reference definitions", () => {
+        expect(extractTags("[#label](https://x.test/#frag) #out")).toEqual(["out"]);
+        expect(extractTags("[a #in ![alt #img](u#i)](v#l) #out")).toEqual(["out"]);
+        expect(extractTags("<a href=\"#x\">#in</a> #out")).toEqual(["in", "out"]);
+        expect(extractTags("$#math$ #out")).toEqual(["out"]);
+        expect(extractTags("[x]: /u#frag\n#out")).toEqual(["out"]);
+        expect(extractTags("inline `#code` #out")).toEqual(["out"]);
     });
 
     it("handles XID extensions, combining marks, ignorables and apostrophies like Memos", () => {
