@@ -1,0 +1,347 @@
+/**
+ * Typed Memos 26.10/26.11 REST adapter.
+ *
+ * Live-verified against memos 26.11.3 (2026-12-24):
+ *   GET    /api/instance/profile (no auth)     -> {version, needsSetup, ...}
+ *   POST   /api/users                          body = {username, password, displayName} -> 200 user | 409
+ *   POST   /api/auth/signin                    body = {passwordCredentials:{username,password}} -> {accessToken}
+ *   POST   /api/users/<u>/personalAccessTokens Bearer session token, {description, expiresInDays:0} -> {token}
+ *   POST   /api/memos?memoId=<uid>             body = {content, visibility} -> 200 memo | 409 {code:6} duplicate
+ *   GET    /api/memos/<uid>                    -> 200 memo | 404 {code:5}
+ *   GET    /api/memos?pageSize=&pageToken=     -> {memos:[...], nextPageToken}
+ *   PATCH  /api/memos/<uid>?updateMask=content body = {content}   -> 200 memo
+ *   PATCH  /api/memos/<uid>?updateMask=pinned  body = {pinned}    -> 200 memo
+ *   DELETE /api/memos/<uid>                    -> 200 {} | 404 {code:5}
+ */
+import type { NoteAttachment } from "../shared/protocol.ts";
+
+export class MemosApiError extends Error {
+    readonly status: number;
+    readonly apiCode: number | undefined;
+    readonly apiMessage: string;
+    constructor(status: number, apiCode: number | undefined, apiMessage: string) {
+        super(`Memos API error ${status}${apiCode !== undefined ? ` (code ${apiCode})` : ""}: ${apiMessage}`);
+        this.name = "MemosApiError";
+        this.status = status;
+        this.apiCode = apiCode;
+        this.apiMessage = apiMessage;
+    }
+}
+
+export class MemosNetworkError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "MemosNetworkError";
+    }
+}
+
+export interface MemosProfile {
+    version?: string;
+    commit?: string;
+    needsSetup?: boolean;
+    accessMode?: string;
+}
+
+export interface MemosMemo {
+    uid: string;
+    name: string;
+    creator: string;
+    content: string;
+    visibility: string;
+    pinned: boolean;
+    state: string;
+    tags: string[];
+    createTime: string;
+    updateTime: string;
+    attachments: NoteAttachment[];
+    parent?: string;
+}
+
+export interface MemosClientOptions {
+    baseUrl: string;
+    token?: string;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+}
+
+export interface DowngradeInfo {
+    ok: boolean;
+    okMajor?: boolean;
+}
+
+export interface SignInResult {
+    accessToken: string;
+    accessTokenExpireTime?: string;
+    user?: { name?: string; username?: string; role?: string };
+}
+
+export interface ParsedVersion {
+    major: number;
+    minor: number;
+    patch: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 8000;
+
+function stripTrailingSlash(url: string): string {
+    return url.replace(/\/+$/, "");
+}
+
+export function parseVersion(version: string | undefined | null): ParsedVersion | null {
+    if (typeof version !== "string") return null;
+    const m = /^v?(\d+)\.(\d+)(?:\.(\d+))?/.exec(version.trim());
+    if (!m) return null;
+    return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3] ?? 0) };
+}
+
+/**
+ * Memos 26.10 and 26.11 speak the API this adapter targets. Newer 26.x minor
+ * releases are assumed wire-compatible (flagged ok but not okMajor-verified).
+ */
+export function checkMemosVersion(version: string | undefined | null): DowngradeInfo {
+    const v = parseVersion(version);
+    if (!v) return { ok: false, okMajor: false };
+    if (v.major !== 26) return { ok: false, okMajor: false };
+    return { ok: true, okMajor: v.minor === 10 || v.minor === 11 };
+}
+
+function normalizeAttachment(raw: unknown): NoteAttachment | null {
+    if (!raw || typeof raw !== "object") return null;
+    const r = raw as Record<string, unknown>;
+    return {
+        name: typeof r.name === "string" ? r.name : "",
+        filename: typeof r.filename === "string" ? r.filename : "",
+        type: typeof r.type === "string" ? r.type : "",
+        size: typeof r.size === "number" ? r.size : 0,
+    };
+}
+
+export function normalizeMemo(raw: unknown): MemosMemo {
+    const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const name = typeof r.name === "string" ? r.name : "";
+    const uidFromName = name.startsWith("memos/") ? name.slice("memos/".length) : name;
+    const uid = typeof r.uid === "string" && r.uid ? r.uid : uidFromName;
+    const tags = Array.isArray(r.tags) ? r.tags.filter((t): t is string => typeof t === "string") : [];
+    const attachments = Array.isArray(r.attachments)
+        ? r.attachments.map(normalizeAttachment).filter((a): a is NoteAttachment => a !== null)
+        : [];
+    return {
+        uid,
+        name: name || `memos/${uid}`,
+        creator: typeof r.creator === "string" ? r.creator : "",
+        content: typeof r.content === "string" ? r.content : "",
+        visibility: typeof r.visibility === "string" ? r.visibility : "PRIVATE",
+        pinned: r.pinned === true,
+        state: typeof r.state === "string" ? r.state : "NORMAL",
+        tags,
+        createTime: typeof r.createTime === "string" ? r.createTime : "",
+        updateTime: typeof r.updateTime === "string" ? r.updateTime : "",
+        attachments,
+        parent: typeof r.parent === "string" && r.parent ? r.parent : undefined,
+    };
+}
+
+function apiErrorDetails(body: unknown, fallbackText: string): { code?: number; message: string } {
+    if (body && typeof body === "object") {
+        const b = body as Record<string, unknown>;
+        const code = typeof b.code === "number" ? b.code : typeof b.code === "string" && /^\d+$/.test(b.code) ? Number(b.code) : undefined;
+        const message = typeof b.message === "string" && b.message ? b.message : typeof b.error === "string" ? b.error : fallbackText;
+        return { code, message };
+    }
+    return { message: fallbackText };
+}
+
+export class MemosClient {
+    readonly baseUrl: string;
+    token: string;
+    private readonly fetchImpl: typeof fetch;
+    private readonly timeoutMs: number;
+
+    constructor(opts: MemosClientOptions) {
+        this.baseUrl = stripTrailingSlash(opts.baseUrl);
+        this.token = opts.token ?? "";
+        this.fetchImpl = opts.fetchImpl ?? ((input, init) => fetch(input, init));
+        this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    }
+
+    private async request<T>(
+        method: string,
+        path: string,
+        opts: { body?: unknown; auth?: boolean; tokenOverride?: string; allowStatuses?: number[]; allowEmptyBody?: boolean } = {},
+    ): Promise<T> {
+        const headers: Record<string, string> = { Accept: "application/json" };
+        if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+        const token = opts.tokenOverride ?? (opts.auth === false ? "" : this.token);
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        let res: Response;
+        try {
+            res = await this.fetchImpl(this.baseUrl + path, {
+                method,
+                headers,
+                body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+                signal: AbortSignal.timeout(this.timeoutMs),
+            });
+        } catch (e) {
+            const name = e && typeof e === "object" && "name" in e ? String((e as { name?: unknown }).name) : "";
+            if (name === "TimeoutError" || name === "AbortError") {
+                throw new MemosNetworkError(`Memos request timed out after ${this.timeoutMs}ms (${method} ${path})`);
+            }
+            const msg = e instanceof Error ? e.message : String(e);
+            throw new MemosNetworkError(`Memos is unreachable (${method} ${path}): ${msg}`);
+        }
+
+        let text = "";
+        try {
+            text = await res.text();
+        } catch {
+            text = "";
+        }
+        let parsed: unknown = undefined;
+        if (text) {
+            try {
+                parsed = JSON.parse(text);
+            } catch {
+                parsed = undefined;
+            }
+        }
+
+        if (!res.ok && !(opts.allowStatuses && opts.allowStatuses.includes(res.status))) {
+            const details = apiErrorDetails(parsed, text.slice(0, 200) || res.statusText || `HTTP ${res.status}`);
+            throw new MemosApiError(res.status, details.code, details.message);
+        }
+        // A 2xx that isn't JSON (proxy error page, captive portal, wrong service)
+        // must never look like an empty result: an empty memo list would be
+        // reconciled as "everything was deleted remotely".
+        if (parsed === undefined && res.ok && !opts.allowEmptyBody) {
+            const detail = text.trim() ? "Memos returned a non-JSON response" : "Memos returned an empty response";
+            throw new MemosApiError(502, undefined, `${detail} (HTTP ${res.status} for ${method} ${path})`);
+        }
+        return parsed as T;
+    }
+
+    async getProfile(): Promise<MemosProfile> {
+        const raw = await this.request<Record<string, unknown>>("GET", "/api/instance/profile", { auth: false });
+        const r = raw ?? {};
+        return {
+            version: typeof r.version === "string" ? r.version : undefined,
+            commit: typeof r.commit === "string" ? r.commit : undefined,
+            needsSetup: r.needsSetup === true,
+            accessMode: typeof r.accessMode === "string" ? r.accessMode : undefined,
+        };
+    }
+
+    async signIn(username: string, password: string): Promise<SignInResult> {
+        const raw = await this.request<Record<string, unknown>>("POST", "/api/auth/signin", {
+            auth: false,
+            body: { passwordCredentials: { username, password } },
+        });
+        const token = raw?.accessToken;
+        if (typeof token !== "string" || !token) {
+            throw new MemosApiError(500, undefined, "Sign-in response did not include an access token");
+        }
+        const user = raw.user && typeof raw.user === "object" ? (raw.user as SignInResult["user"]) : undefined;
+        return {
+            accessToken: token,
+            accessTokenExpireTime: typeof raw.accessTokenExpireTime === "string" ? raw.accessTokenExpireTime : undefined,
+            user,
+        };
+    }
+
+    async createUser(username: string, password: string, displayName?: string): Promise<Record<string, unknown>> {
+        return this.request<Record<string, unknown>>("POST", "/api/users", {
+            auth: false,
+            body: { username, password, displayName: displayName || username },
+        });
+    }
+
+    async createPersonalAccessToken(sessionToken: string, username: string, description: string): Promise<string> {
+        const raw = await this.request<Record<string, unknown>>(
+            "POST",
+            `/api/users/${encodeURIComponent(username)}/personalAccessTokens`,
+            { tokenOverride: sessionToken, body: { description, expiresInDays: 0 } },
+        );
+        const token = raw?.token;
+        if (typeof token !== "string" || !token) {
+            throw new MemosApiError(500, undefined, "Memos did not return a personal access token");
+        }
+        return token;
+    }
+
+    async createMemo(input: { uid: string; content: string; visibility?: string }): Promise<MemosMemo> {
+        const raw = await this.request<unknown>("POST", `/api/memos?memoId=${encodeURIComponent(input.uid)}`, {
+            body: { content: input.content, visibility: input.visibility ?? "PRIVATE" },
+        });
+        return normalizeMemo(raw);
+    }
+
+    async getMemo(uid: string): Promise<MemosMemo> {
+        const raw = await this.request<unknown>("GET", `/api/memos/${encodeURIComponent(uid)}`);
+        return normalizeMemo(raw);
+    }
+
+    async listMemos(opts: { pageSize?: number; maxPages?: number } = {}): Promise<MemosMemo[]> {
+        const pageSize = Math.max(1, Math.min(100, opts.pageSize ?? 100));
+        const maxPages = Math.max(1, opts.maxPages ?? 200);
+        const out: MemosMemo[] = [];
+        const seenTokens = new Set<string>();
+        let pageToken = "";
+        for (let page = 0; page < maxPages; page++) {
+            const qs = new URLSearchParams({ pageSize: String(pageSize) });
+            if (pageToken) qs.set("pageToken", pageToken);
+            const raw = await this.request<Record<string, unknown>>("GET", `/api/memos?${qs.toString()}`);
+            if (!raw || typeof raw !== "object") {
+                throw new MemosApiError(502, undefined, "Memos returned an unexpected memo list response");
+            }
+            const list = Array.isArray(raw.memos) ? raw.memos : Array.isArray(raw) ? raw : null;
+            if (!list) {
+                throw new MemosApiError(502, undefined, "Memos returned an unexpected memo list response");
+            }
+            for (const item of list) out.push(normalizeMemo(item));
+            const next = typeof raw?.nextPageToken === "string" ? raw.nextPageToken : "";
+            if (!next || seenTokens.has(next)) break;
+            seenTokens.add(next);
+            pageToken = next;
+        }
+        return out;
+    }
+
+    async updateMemo(uid: string, patch: { content?: string; pinned?: boolean }): Promise<MemosMemo> {
+        const masks: string[] = [];
+        const body: Record<string, unknown> = {};
+        if (patch.content !== undefined) {
+            masks.push("content");
+            body.content = patch.content;
+        }
+        if (patch.pinned !== undefined) {
+            masks.push("pinned");
+            body.pinned = patch.pinned;
+        }
+        if (masks.length === 0) return this.getMemo(uid);
+        const raw = await this.request<unknown>(
+            "PATCH",
+            `/api/memos/${encodeURIComponent(uid)}?updateMask=${encodeURIComponent(masks.join(","))}`,
+            { body },
+        );
+        return normalizeMemo(raw);
+    }
+
+    async deleteMemo(uid: string): Promise<void> {
+        await this.request<unknown>("DELETE", `/api/memos/${encodeURIComponent(uid)}`, { allowStatuses: [404], allowEmptyBody: true });
+    }
+
+    /** True when the error is a Memos 409 / code 6 "already exists". */
+    static isDuplicate(e: unknown): boolean {
+        return e instanceof MemosApiError && (e.status === 409 || e.apiCode === 6);
+    }
+
+    /** True when the error is a Memos 404 / code 5 "not found". */
+    static isNotFound(e: unknown): boolean {
+        return e instanceof MemosApiError && (e.status === 404 || e.apiCode === 5);
+    }
+
+    /** True when credentials were rejected. */
+    static isAuthError(e: unknown): boolean {
+        return e instanceof MemosApiError && (e.status === 401 || e.status === 403);
+    }
+}

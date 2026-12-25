@@ -1,0 +1,2124 @@
+/*
+ * Memos Notes — Discord-native theme.
+ *
+ * The pane is docked where Discord's channel view sits (right of the DM
+ * sidebar) and adopts Discord's own palette, typography, radii and spacing via
+ * Discord's CSS custom properties, with dark-theme fallbacks so the UI still
+ * renders sensibly outside Discord. Every selector is prefixed with `mn-` so
+ * nothing leaks into Discord.
+ */
+
+.mn-portal-host {
+    position: relative;
+    z-index: 2147483000;
+}
+
+.mn-root {
+    --mn-bg: var(--background-base-lower, #2b2d31);
+    --mn-bg-sidebar: var(--background-base-low, #313338);
+    --mn-bg-lowest: var(--background-base-lowest, #1e1f22);
+    --mn-surface: var(--background-surface-high, #383a40);
+    --mn-surface-high: var(--background-surface-higher, #2b2d31);
+    --mn-surface-highest: var(--background-surface-highest, #1e1f22);
+    --mn-text: var(--text-default, #dbdee1);
+    --mn-strong: var(--text-strong, #f2f3f5);
+    --mn-muted: var(--text-muted, #949ba4);
+    --mn-subtle: var(--text-subtle, #b5bac1);
+    --mn-link: var(--text-link, #00a8fc);
+    --mn-brand: var(--brand-500, #5865f2);
+    --mn-brand-hover: var(--brand-560, #4752c4);
+    --mn-green: var(--text-feedback-positive, #23a55a);
+    --mn-yellow: var(--text-feedback-warning, #f0b232);
+    --mn-red: var(--text-feedback-critical, #f23f43);
+    --mn-border-subtle: var(--border-subtle, rgba(255, 255, 255, 0.08));
+    --mn-border-normal: var(--border-normal, rgba(255, 255, 255, 0.16));
+    --mn-hover: var(--interactive-background-hover, rgba(255, 255, 255, 0.06));
+    --mn-active: var(--interactive-background-selected, rgba(255, 255, 255, 0.1));
+
+    position: fixed;
+    left: var(--mn-dock-left, 0px);
+    top: var(--mn-dock-top, 0px);
+    width: var(--mn-dock-width, 100vw);
+    height: var(--mn-dock-height, 100vh);
+    z-index: 2147483000;
+    display: flex;
+    align-items: stretch;
+    justify-content: stretch;
+    color: var(--mn-text);
+    background: var(--mn-bg);
+    pointer-events: auto;
+    font-family: var(--font-primary, "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif);
+    font-size: 16px;
+    line-height: 1.375;
+    -webkit-font-smoothing: antialiased;
+    text-align: left;
+    outline: none;
+}
+
+.mn-root *,
+.mn-root *::before,
+.mn-root *::after {
+    box-sizing: border-box;
+}
+
+.mn-backdrop {
+    display: none;
+}
+
+.mn-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border: none;
+    border-radius: 0;
+    background: var(--mn-bg);
+}
+
+/* ---------- Header (geometry/colors copied from Discord's real DM top bar) ---------- */
+
+/* section.title: 8px padding, 1px bottom border, 49px tall. */
+.mn-header {
+    box-sizing: border-box;
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    height: 49px;
+    margin-top: 1px;
+    padding: 8px;
+    border-bottom: 1px solid oklab(0.678923 0.00325415 -0.0111644 / 0.121569);
+    background: var(--mn-bg);
+    line-height: 20px;
+}
+
+/* upperContainer: 1529x32 inside the 8px padding. */
+.mn-header-inner {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+}
+
+/* hoverableContainer: 8px side padding, 8px gap, 8px radius, subtle hover fill. */
+.mn-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0;
+    flex: 0 1 auto;
+    min-width: 0;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: 8px;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    outline: none;
+}
+
+.mn-title-wrap:hover {
+    background: oklab(0.678923 0.00325415 -0.0111644 / 0.12);
+}
+
+.mn-title-wrap:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--focus-primary, var(--brand-500, #5865f2));
+}
+
+.mn-header-avatar {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    margin-right: 8px;
+    border-radius: 50%;
+    background: var(--mn-surface);
+    color: var(--mn-strong);
+}
+
+.mn-title-text {
+    position: relative;
+    min-width: 0;
+}
+
+.mn-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.mn-title-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 20px;
+}
+
+.mn-title {
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 20px;
+    color: oklab(0.988078 0.0000451207 0.0000197291);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.mn-subtitle {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.mn-dot {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--mn-muted);
+}
+
+.mn-dot-ok {
+    background: var(--mn-green, #23a55a);
+}
+
+.mn-dot-wait {
+    background: var(--mn-yellow, #f0b232);
+    animation: mn-pulse 1.4s ease-in-out infinite;
+}
+
+.mn-dot-err {
+    background: var(--mn-red, #f23f43);
+}
+
+/* toolbar: 8px left padding, 8px gap, right-aligned; 5 x 32px buttons + 244px search. */
+.mn-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 1 auto;
+    margin-left: auto;
+    padding-left: 8px;
+    height: 32px;
+    min-width: 0;
+}
+
+.mn-icon-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--interactive-icon-default, var(--mn-subtle));
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, transform 0.12s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.mn-icon-btn:hover:not(:disabled) {
+    background: var(--mn-hover);
+    color: var(--interactive-icon-hover, var(--mn-strong));
+}
+
+.mn-icon-btn:active:not(:disabled) {
+    background: var(--interactive-background-active, rgba(255, 255, 255, 0.14));
+    transform: scale(0.94);
+}
+
+.mn-icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+    color: var(--mn-muted);
+}
+
+.mn-icon-btn-active {
+    color: var(--mn-yellow);
+}
+
+.mn-icon-btn-danger:hover:not(:disabled) {
+    background: rgba(242, 63, 67, 0.16);
+    color: #ff7b7f;
+}
+
+/* Discord's iconWrapper_ybUK7Z: 32x32 flex box, 16px svg, --icon-muted with
+   --icon-subtle on hover and --icon-strong when selected (no hover fill). */
+.mn-header-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 0;
+    color: var(--icon-muted, oklab(0.677774 0.00174385 -0.0101101));
+    transition: color 0.12s ease;
+}
+
+.mn-header-btn:hover:not(:disabled),
+.mn-header-btn:active:not(:disabled) {
+    background: transparent;
+    transform: none;
+    color: var(--icon-subtle, oklab(0.745443 0.00131971 -0.00849813));
+}
+
+.mn-header-btn svg {
+    width: 16px;
+    height: 16px;
+}
+
+.mn-header-btn-active,
+.mn-header-btn-active:hover:not(:disabled),
+.mn-header-btn-active:active:not(:disabled) {
+    background: transparent;
+    color: var(--icon-strong, oklab(0.988078 0.0000451207 0.0000197291));
+}
+
+/* ---------- Body: conversation column + members sidebar ---------- */
+
+.mn-body {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+.mn-main {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+/* Pinned Messages popover, modelled on Discord's own messagesPopoutWrap:
+   420px wide, hangs from the header's top-right, rounded 8px with a 1px
+   light ring + soft drop shadow, 24px pin header, dark list body, footer
+   with the "Protip" line. The conversation behind it is never rearranged. */
+.mn-pinned-popout {
+    position: absolute;
+    top: 8px;
+    right: 16px;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    width: 420px;
+    max-width: calc(100% - 32px);
+    max-height: calc(100% - 16px);
+    border-radius: 8px;
+    background: var(--mn-bg, #2b2d31);
+    box-shadow:
+        0 0 0 1px rgba(255, 255, 255, 0.08),
+        0 12px 24px rgba(0, 0, 0, 0.24);
+    color: var(--mn-text);
+    overflow: hidden;
+}
+
+.mn-pinned-head {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    height: 48px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--mn-border-subtle);
+    color: var(--mn-strong);
+}
+
+.mn-pinned-head-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--mn-muted);
+}
+
+.mn-pinned-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 20px;
+    color: var(--mn-strong);
+}
+
+.mn-pinned-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 8px 0;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.mn-pinned-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 248px;
+    padding: 16px;
+    text-align: center;
+    font-size: 14px;
+    line-height: 18px;
+    color: var(--mn-muted);
+}
+
+.mn-pinned-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px;
+    border-radius: 4px;
+}
+
+.mn-pinned-item:hover {
+    background: var(--mn-hover);
+}
+
+.mn-pinned-item-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.mn-pinned-item-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 2px;
+}
+
+.mn-pinned-author {
+    font-size: 15px;
+    font-weight: 500;
+    line-height: 20px;
+    color: var(--mn-strong);
+}
+
+.mn-pinned-time {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--mn-muted);
+}
+
+.mn-pinned-text {
+    font-size: 15px;
+    line-height: 20px;
+    color: var(--mn-text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    overflow: hidden;
+}
+
+.mn-pinned-unpin {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    color: var(--mn-muted);
+}
+
+.mn-pinned-foot {
+    flex-shrink: 0;
+    padding: 12px 16px;
+    border-top: 1px solid var(--mn-border-subtle);
+    background: var(--mn-bg-lowest, #1e1f22);
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--mn-subtle);
+}
+
+.mn-pinned-protip {
+    font-weight: 600;
+    color: var(--mn-strong);
+}
+
+/* Members sidebar copied from Discord's own server/DM member list:
+   264px wide, no left border, 42px header (20/4/4/16 padding), rows inset
+   8px with a 40px rounded-8 hover target inside. */
+.mn-members {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 264px;
+    width: 264px;
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: 10px;
+    border-left: 0;
+    background: var(--mn-bg);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.mn-members-title {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    height: 42px;
+    margin: 0;
+    padding: 20px 4px 4px 16px;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 18px;
+    color: var(--channels-default, oklab(0.608375 0.00218922 -0.0118429));
+    white-space: nowrap;
+}
+
+.mn-members-count {
+    margin-left: 0;
+    font-weight: 500;
+    color: inherit;
+}
+
+.mn-member {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    height: 42px;
+    margin: 0 8px;
+    padding: 1px 0;
+}
+
+.mn-member-inner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    height: 40px;
+    padding: 0 8px;
+    border-radius: 8px;
+    color: var(--channels-default, oklab(0.608375 0.00218922 -0.0118429));
+    cursor: pointer;
+    transition: background 0.1s ease, color 0.1s ease;
+}
+
+.mn-member:hover .mn-member-inner,
+.mn-member:focus-within .mn-member-inner {
+    background: var(--background-mod-subtle, oklab(0.678923 0.00325415 -0.0111644 / 0.121569));
+    color: var(--interactive-text-hover, oklab(0.952693 0.000792831 -0.00253612));
+}
+
+.mn-member-avatar {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--mn-surface);
+    color: var(--mn-strong);
+}
+
+.mn-member-avatar img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 50%;
+}
+
+.mn-member-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 16px;
+    font-weight: 400;
+    line-height: 20px;
+}
+
+/* ---------- Search (lives in the header, copied from Discord's searchBar_i16Ad0) ---------- */
+
+.mn-search {
+    display: block;
+    flex: 0 1 244px;
+    width: 244px;
+    min-width: 0;
+    height: 32px;
+    margin-left: 4px;
+}
+
+.mn-search-bar {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    width: 100%;
+    height: 32px;
+    border: 1px solid oklab(0.678923 0.00325415 -0.0111644 / 0.2);
+    border-radius: 8px;
+    background: oklab(0 0 0 / 0.121569);
+    color: oklab(0.952693 0.000792831 -0.00253612);
+}
+
+.mn-search-bar:focus-within {
+    border-color: var(--border-focus, var(--mn-brand, #5865f2));
+}
+
+.mn-search-input {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    padding: 0 6px;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: oklab(0.952693 0.000792831 -0.00253612);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 22px;
+}
+
+.mn-search-input::placeholder {
+    color: oklab(0.677774 0.00174385 -0.0101101);
+    opacity: 1;
+}
+
+.mn-search-input::-webkit-search-cancel-button {
+    display: none;
+}
+
+.mn-search-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    padding: 4px;
+    box-sizing: border-box;
+    color: oklab(0.745443 0.00131971 -0.00849813);
+}
+
+.mn-search-icon svg {
+    display: block;
+    width: 16px;
+    height: 16px;
+}
+
+.mn-search-clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: oklab(0.745443 0.00131971 -0.00849813);
+    cursor: pointer;
+}
+
+.mn-search-clear:hover {
+    color: oklab(0.952693 0.000792831 -0.00253612);
+}
+
+/* ---------- Banners ---------- */
+
+.mn-banners {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+    padding: 8px 16px 0;
+}
+
+.mn-banners:empty {
+    display: none;
+}
+
+.mn-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 4px;
+    font-size: 14px;
+    line-height: 1.3;
+}
+
+.mn-banner-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.mn-banner-error {
+    background: rgba(242, 63, 67, 0.14);
+    border: 1px solid rgba(242, 63, 67, 0.3);
+    color: var(--text-feedback-critical, #f9a3a5);
+}
+
+.mn-banner-warn {
+    background: rgba(240, 178, 50, 0.12);
+    border: 1px solid rgba(240, 178, 50, 0.3);
+    color: var(--text-feedback-warning, #f6d08d);
+}
+
+.mn-banner-info {
+    background: rgba(88, 101, 242, 0.16);
+    border: 1px solid rgba(88, 101, 242, 0.35);
+    color: #c9cdfb;
+}
+
+.mn-banner-x {
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.8;
+    cursor: pointer;
+}
+
+.mn-banner-x:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.mn-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--mn-link);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.mn-link-btn:hover {
+    text-decoration: underline;
+}
+
+.mn-banner .mn-link-btn {
+    flex-shrink: 0;
+    color: inherit;
+    text-decoration: underline;
+}
+
+/* ---------- Toolbar / tag filters ---------- */
+
+.mn-toolbar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+    padding: 8px 16px 6px;
+}
+
+.mn-filters {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.mn-tags-empty {
+    color: var(--mn-muted);
+    font-size: 13px;
+    line-height: 24px;
+}
+
+.mn-tag-add {
+    flex-shrink: 0;
+}
+
+.mn-tag-add-wrap {
+    position: relative;
+    flex-shrink: 0;
+}
+
+.mn-tag-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 20;
+    width: 220px;
+    padding: 6px;
+    border-radius: 8px;
+    border: 1px solid var(--mn-border-normal);
+    background: var(--mn-surface-high);
+    box-shadow: var(--shadow-low, 0 4px 14px rgba(0, 0, 0, 0.35));
+}
+
+.mn-tag-menu-title {
+    padding: 4px 8px 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mn-muted);
+}
+
+.mn-tag-menu-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 240px;
+    overflow-y: auto;
+    padding-bottom: 4px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--mn-border-subtle);
+}
+
+.mn-tag-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    height: 30px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--mn-text);
+    font: inherit;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.mn-tag-menu-item:hover {
+    background: var(--mn-hover);
+    color: var(--mn-strong);
+}
+
+.mn-tag-menu-item-active {
+    color: #c9cdfb;
+}
+
+.mn-tag-menu-check {
+    flex-shrink: 0;
+    width: 14px;
+    font-size: 12px;
+    color: #c9cdfb;
+}
+
+.mn-tag-menu-new {
+    color: var(--mn-subtle);
+}
+
+.mn-chip {
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 4px;
+    border: 1px solid var(--mn-border-subtle);
+    background: var(--background-surface-high, rgba(255, 255, 255, 0.06));
+    color: var(--mn-subtle);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.mn-chip:hover {
+    background: var(--mn-hover);
+    color: var(--mn-strong);
+}
+
+.mn-chip-active {
+    background: rgba(88, 101, 242, 0.22);
+    border-color: rgba(88, 101, 242, 0.55);
+    color: #c9cdfb;
+}
+
+.mn-chip-active:hover {
+    background: rgba(88, 101, 242, 0.32);
+    color: #fff;
+}
+
+/* ---------- Conversation ---------- */
+
+.mn-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 0 8px;
+    scrollbar-width: auto;
+    scrollbar-color: var(--scrollbar-auto-thumb, rgba(255, 255, 255, 0.16)) transparent;
+}
+
+.mn-scroll-inner {
+    position: relative;
+    min-height: 100%;
+}
+
+.mn-float-notes {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+}
+
+/* Discord's `auto` scrollbar: 16px gutter, 4px transparent inset, 8px radius. */
+.mn-scroll::-webkit-scrollbar {
+    width: 16px;
+    height: 16px;
+}
+
+.mn-scroll::-webkit-scrollbar-track {
+    background-color: var(--scrollbar-auto-track, transparent);
+    background-clip: padding-box;
+    border: 4px solid transparent;
+    border-radius: 8px;
+}
+
+.mn-scroll::-webkit-scrollbar-thumb {
+    min-height: 40px;
+    background-color: var(--scrollbar-auto-thumb, rgba(255, 255, 255, 0.16));
+    background-clip: padding-box;
+    border: 4px solid transparent;
+    border-radius: 8px;
+}
+
+.mn-scroll::-webkit-scrollbar-corner {
+    background-color: transparent;
+}
+
+.mn-settings::-webkit-scrollbar,
+.mn-logs::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+.mn-settings::-webkit-scrollbar-thumb,
+.mn-logs::-webkit-scrollbar-thumb {
+    border-radius: 4px;
+    background: var(--scrollbar-thin-thumb, rgba(255, 255, 255, 0.16));
+}
+
+.mn-settings::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thin-thumb, rgba(255, 255, 255, 0.26));
+}
+
+.mn-settings::-webkit-scrollbar-track,
+.mn-logs::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.mn-section {
+    display: flex;
+    flex-direction: column;
+}
+
+.mn-section-label {
+    margin: 12px 24px 4px 72px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--mn-muted);
+}
+
+/* Discord's date divider: a 1px rule with the date centred over it in a
+   page-coloured pill (margin 24px 14px 8px 16px, pill 12px/13px 600). */
+.mn-date-divider {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    height: 1px;
+    margin: 24px 14px 8px 16px;
+    border-top: 1px solid var(--border-subtle, oklab(0.678923 0.00325415 -0.0111644 / 0.121569));
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.mn-date-divider-label {
+    flex: 0 0 auto;
+    margin-top: -1px;
+    padding: 2px 4px;
+    border-radius: 8px;
+    background: var(--mn-bg);
+    color: var(--channels-default, oklab(0.677774 0.00174385 -0.0101101));
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 13px;
+    white-space: nowrap;
+}
+
+.mn-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 100%;
+    padding: 48px 24px;
+    text-align: center;
+    color: var(--mn-muted);
+}
+
+.mn-empty-title {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--mn-strong);
+}
+
+.mn-empty-text {
+    max-width: 360px;
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.mn-empty code,
+.mn-offline-help code {
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--mn-bg-lowest);
+    color: var(--mn-subtle);
+    font-family: var(--font-code, Consolas, "Courier New", monospace);
+    font-size: 12px;
+}
+
+.mn-empty .mn-btn {
+    margin-top: 6px;
+}
+
+/* ---------- Note message row (Discord's own DM message layout) ----------
+ * Group start row: margin-top 17px, padding 2px 24px 2px 16px + 40px avatar +
+ * 16px gap -> content at x=72; header 22px, body 22px, 16/22 typography.
+ * Grouped (compact) row: no avatar/header, padding-left 72px, 26px tall, with
+ * the hover-only "[HH:MM]" gutter stamp. */
+.mn-bubble-row {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+    padding: 2px 24px 2px 16px;
+    margin: 17px 0 0;
+    border-radius: 0 4px 4px 0;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    will-change: transform;
+    /* Pivot near the note content (Discord's x=72 content column) so the tilt
+       stays subtle even though the row spans the full conversation width. */
+    transform-origin: 72px 60%;
+    transition:
+        background 0.1s ease,
+        scale 0.18s cubic-bezier(0.34, 1.56, 0.64, 1),
+        filter 0.14s ease;
+}
+
+.mn-bubble-row-compact {
+    margin-top: 0;
+    padding-left: 72px;
+}
+
+.mn-bubble-row-compact .mn-msg-avatar,
+.mn-bubble-row-compact .mn-msg-head {
+    display: none;
+}
+
+.mn-bubble-row-floating {
+    position: absolute;
+    width: max-content;
+    max-width: 100%;
+    pointer-events: auto;
+    z-index: 3;
+    will-change: left, top, transform;
+}
+
+.mn-bubble-row-floating.mn-bubble-row-compact {
+    padding-left: 16px;
+}
+
+.mn-bubble-row:hover {
+    background: var(--message-background-hover, oklab(0.678923 0.00325415 -0.0111644 / 0.121569));
+}
+
+.mn-bubble-row:focus-within {
+    background: var(--message-background-hover, oklab(0.678923 0.00325415 -0.0111644 / 0.121569));
+    z-index: 3;
+}
+
+.mn-bubble-row-dragging {
+    z-index: 6;
+    background: transparent;
+    cursor: grabbing;
+    scale: 1.03;
+    filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.5));
+}
+
+.mn-msg-compact-time {
+    position: absolute;
+    left: 0;
+    top: 2px;
+    width: 56px;
+    margin-right: 4px;
+    text-align: end;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 22px;
+    color: var(--text-muted, oklab(0.677774 0.00174385 -0.0101101));
+    opacity: 0;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.mn-bubble-row-compact:hover .mn-msg-compact-time,
+.mn-bubble-row-compact:focus-within .mn-msg-compact-time,
+.mn-bubble-row-compact.mn-bubble-row-dragging .mn-msg-compact-time {
+    opacity: 1;
+}
+
+.mn-msg-avatar {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 40px;
+    height: 40px;
+    margin-top: 2px;
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--mn-surface);
+    color: var(--mn-strong);
+}
+
+.mn-msg-avatar img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: 50%;
+}
+
+.mn-msg-body {
+    flex: 1;
+    min-width: 0;
+    padding-top: 0;
+}
+
+/* Discord's h3.header: exactly 22px tall, 16/22 500 strong username plus an
+   inline-block 12/22 500 timestamp (no tabular figures), clipped to one line. */
+.mn-msg-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    height: 22px;
+    min-height: 0;
+    gap: 0;
+    line-height: 22px;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.mn-msg-author {
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 22px;
+    color: var(--text-strong, oklab(0.988078 0.0000451207 0.0000197291));
+}
+
+.mn-time {
+    display: inline-block;
+    flex: 0 0 auto;
+    margin-left: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 22px;
+    color: var(--channels-default, oklab(0.608375 0.00218922 -0.0118429));
+}
+
+.mn-edited {
+    margin-left: 8px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--channels-default, oklab(0.608375 0.00218922 -0.0118429));
+}
+
+.mn-pin-badge {
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    margin-left: 8px;
+    color: var(--mn-yellow);
+}
+
+.mn-sync-pending {
+    margin-left: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-feedback-warning, #f0b232);
+}
+
+.mn-sync-error {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: 8px;
+    font-size: 12px;
+    color: var(--text-feedback-critical, #f23f43);
+}
+
+.mn-bubble-line {
+    display: flex;
+    align-items: flex-start;
+    max-width: 100%;
+    margin-top: 0;
+}
+
+/* Notes are Discord messages, not iMessage bubbles: plain 16px/22px text on
+   the chat surface, still directly grabbable anywhere to detach and float. */
+.mn-bubble {
+    position: relative;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--mn-text);
+    font-size: 16px;
+    font-weight: 400;
+    line-height: 22px;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.mn-bubble-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.mn-bubble-clamped .mn-bubble-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 5;
+    line-clamp: 5;
+    overflow: hidden;
+}
+
+.mn-bubble-fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 44px;
+    border-radius: 0;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, var(--mn-bg) 82%);
+    pointer-events: none;
+}
+
+.mn-bubble-pending {
+    opacity: 0.72;
+}
+
+.mn-bubble-error {
+    color: var(--text-feedback-critical, #f23f43);
+}
+
+.mn-bubble-editing,
+.mn-bubble-tagging {
+    width: 100%;
+    min-width: 250px;
+    max-width: 100%;
+    max-width: min(100%, 720px);
+    padding: 8px;
+    border: 1px solid var(--mn-border-normal);
+    border-radius: 8px;
+    background: var(--mn-surface);
+    cursor: default;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.mn-bubble-line:has(.mn-bubble-editing),
+.mn-bubble-line:has(.mn-bubble-tagging) {
+    max-width: 100%;
+    width: 100%;
+}
+
+.mn-edit {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.mn-tag-input {
+    min-height: 0;
+    height: 40px;
+    padding: 8px 12px;
+    resize: none;
+}
+
+.mn-tag-edit-hint {
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--mn-muted);
+}
+
+.mn-tag-edit-preview {
+    margin-top: 0;
+}
+
+.mn-tag-existing {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.mn-tag-existing-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--mn-muted);
+}
+
+.mn-tag-options {
+    margin-top: 0;
+    gap: 4px;
+    max-height: 110px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.mn-tag-option {
+    padding: 1px 7px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: rgba(88, 101, 242, 0.14);
+    color: var(--mn-subtle);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.mn-tag-option:hover {
+    background: rgba(88, 101, 242, 0.3);
+    color: #fff;
+}
+
+.mn-tag-option-active {
+    border-color: var(--mn-brand);
+    background: var(--mn-brand);
+    color: #fff;
+}
+
+.mn-tag-option-active:hover {
+    background: var(--mn-brand-hover);
+    color: #fff;
+}
+
+.mn-tag-static {
+    cursor: default;
+}
+
+.mn-tag.mn-tag-static:hover {
+    background: rgba(88, 101, 242, 0.26);
+    color: #c9cdfb;
+}
+
+.mn-edit-input {
+    width: 100%;
+    min-height: 64px;
+    max-height: 220px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--mn-border-subtle);
+    background: var(--mn-bg-lowest);
+    color: var(--mn-text);
+    font: inherit;
+    font-size: 16px;
+    line-height: 1.375;
+    outline: none;
+    resize: vertical;
+}
+
+.mn-edit-input:focus {
+    border-color: var(--border-focus, var(--mn-brand));
+}
+
+.mn-inline-error {
+    color: var(--text-feedback-critical, #f9a3a5);
+    font-size: 12px;
+}
+
+.mn-edit-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.mn-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 6px;
+}
+
+.mn-tag {
+    padding: 0 4px;
+    border: none;
+    border-radius: 3px;
+    background: rgba(88, 101, 242, 0.26);
+    color: #c9cdfb;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.35;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+}
+
+.mn-tag:hover {
+    background: var(--mn-brand);
+    color: #fff;
+}
+
+.mn-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 0;
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--mn-muted);
+}
+
+.mn-meta:empty {
+    display: none;
+}
+
+/* Discord's message hover bar (buttons_SY_P2T / popover_DpHsW6): 34px pill
+   sitting 16px above the row's top edge, 14px in from the row's right edge,
+   8px radius, surface-high rail, muted 1px border and low shadow. */
+.mn-bubble-tools {
+    position: absolute;
+    top: -16px;
+    right: 14px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 0;
+    height: 34px;
+    padding: 2px;
+    border-radius: 8px;
+    border: 1px solid var(--border-muted, oklab(0.678923 0.00325415 -0.0111644 / 0.0392157));
+    background: var(--background-surface-high, oklab(0.26239 0.00252313 -0.00890189));
+    box-shadow: var(--shadow-low, 0 1px 4px rgba(0, 0, 0, 0.14));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.1s ease-out, border-color 0.1s ease-out, box-shadow 0.1s ease-out;
+}
+
+.mn-bubble-tools:hover {
+    border-color: var(--border-subtle, oklab(0.678923 0.00325415 -0.0111644 / 0.121569));
+    box-shadow: var(--shadow-medium, 0 4px 12px rgba(0, 0, 0, 0.28));
+}
+
+.mn-bubble-row:hover .mn-bubble-tools,
+.mn-bubble-row:focus-within .mn-bubble-tools,
+.mn-bubble-row-dragging .mn-bubble-tools {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.mn-bubble-tools .mn-icon-btn {
+    width: 28px;
+    height: 28px;
+    padding: 2px;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--interactive-icon-default, oklab(0.745443 0.00131971 -0.00849813));
+    transition: background 0.1s ease, color 0.1s ease;
+}
+
+.mn-bubble-tools .mn-icon-btn svg {
+    width: 20px;
+    height: 20px;
+    transition: transform 0.1s ease;
+}
+
+.mn-bubble-tools .mn-icon-btn:hover:not(:disabled) {
+    background: var(--interactive-background-hover, rgba(255, 255, 255, 0.06));
+    color: var(--interactive-icon-hover, oklab(0.988078 0.0000451207 0.0000197291));
+}
+
+.mn-bubble-tools .mn-icon-btn:hover:not(:disabled) svg {
+    transform: scale(1.1);
+}
+
+.mn-bubble-tools .mn-icon-btn:active:not(:disabled) {
+    background: var(--interactive-background-active, rgba(255, 255, 255, 0.1));
+    transform: none;
+}
+
+/* ---------- Inline delete confirm ---------- */
+
+.mn-confirm {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 8px 10px 8px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--mn-border-normal);
+    background: var(--mn-surface-high, #2b2d31);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    font-size: 14px;
+    color: var(--mn-text);
+}
+
+.mn-confirm-text {
+    margin-right: 4px;
+    color: var(--mn-strong);
+}
+
+/* ---------- Buttons ---------- */
+
+.mn-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 16px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease, transform 0.1s ease;
+}
+
+.mn-btn:active:not(:disabled) {
+    transform: scale(0.97);
+}
+
+.mn-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.mn-btn-primary {
+    background: var(--mn-brand, #5865f2);
+    color: #fff;
+}
+
+.mn-btn-primary:hover:not(:disabled) {
+    background: var(--mn-brand-hover, #4752c4);
+}
+
+.mn-btn-ghost {
+    background: var(--background-surface-high, rgba(255, 255, 255, 0.08));
+    color: var(--mn-text);
+    border-color: var(--mn-border-subtle);
+}
+
+.mn-btn-ghost:hover:not(:disabled) {
+    background: var(--mn-hover);
+    color: var(--mn-strong);
+}
+
+.mn-btn-danger {
+    background: #da373c;
+    color: #fff;
+}
+
+.mn-btn-danger:hover:not(:disabled) {
+    background: #a12828;
+}
+
+.mn-confirm .mn-btn,
+.mn-edit .mn-btn {
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 4px;
+    font-size: 13px;
+}
+
+/* ---------- Composer ---------- */
+
+.mn-composer-wrap {
+    flex-shrink: 0;
+    padding: 0 8px 8px;
+    background: var(--mn-bg);
+}
+
+.mn-composer-error {
+    margin: 0 4px 8px;
+    padding: 6px 10px;
+    border-radius: 4px;
+    border: 1px solid rgba(242, 63, 67, 0.3);
+    background: rgba(242, 63, 67, 0.12);
+    color: var(--text-feedback-critical, #f9a3a5);
+    font-size: 13px;
+    line-height: 1.35;
+}
+
+/* Composer geometry copied from Discord's channelTextArea: 58px tall, 1px
+   border, attach button at x=12, textarea starting x=64 (20px gap), 56px tall
+   input with 17px top/bottom padding, five 32px buttons ending 12px from the
+   right edge. */
+.mn-composer {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0;
+    min-height: 58px;
+    padding: 0 12px 0 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border-muted, oklab(0.678923 0.00325415 -0.0111644 / 0.0392157));
+    background: var(--chat-background-default, oklab(0.256757 0.000629507 -0.00758727));
+    transition: border-color 0.14s ease;
+}
+
+.mn-composer:focus-within {
+    border-color: var(--border-muted, oklab(0.678923 0.00325415 -0.0111644 / 0.0392157));
+}
+
+.mn-composer-btn {
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--interactive-icon-default, oklab(0.745443 0.00131971 -0.00849813));
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+}
+
+.mn-composer-btn:hover {
+    background: var(--mn-hover);
+    color: var(--interactive-icon-hover, var(--mn-strong));
+}
+
+.mn-composer-btn:active {
+    background: var(--mn-active);
+}
+
+.mn-composer-input {
+    flex: 1;
+    min-width: 0;
+    height: 56px;
+    min-height: 24px;
+    max-height: 180px;
+    margin-left: 20px;
+    padding: 17px 0;
+    border: none;
+    outline: none;
+    resize: none;
+    background: transparent;
+    color: var(--mn-text);
+    font: inherit;
+    font-size: 16px;
+    line-height: 22px;
+    overflow-y: auto;
+}
+
+.mn-composer-input::placeholder {
+    color: var(--channel-text-area-placeholder, oklab(0.536948 0.00265896 -0.0137282));
+}
+
+.mn-composer-side {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    height: 56px;
+}
+
+.mn-counter {
+    position: absolute;
+    right: 208px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 12px;
+    color: var(--mn-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.mn-counter-over {
+    color: var(--text-feedback-critical, #f23f43);
+    font-weight: 600;
+}
+
+.mn-send {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--interactive-icon-default, oklab(0.745443 0.00131971 -0.00849813));
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.mn-send:hover:not(:disabled) {
+    background: var(--mn-hover);
+    color: var(--interactive-icon-hover, var(--mn-strong));
+}
+
+.mn-send:active:not(:disabled) {
+    transform: scale(0.92);
+}
+
+/* Kept in the fifth slot like Discord's always-visible app-launcher icon. */
+.mn-send:disabled {
+    color: var(--interactive-icon-default, oklab(0.745443 0.00131971 -0.00849813));
+    cursor: default;
+}
+
+/* ---------- Offline / connecting ---------- */
+
+.mn-offline {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    max-width: 420px;
+    margin: auto;
+    padding: 40px 32px;
+    text-align: center;
+}
+
+.mn-spinner {
+    width: 28px;
+    height: 28px;
+    margin-bottom: 4px;
+    border-radius: 50%;
+    border: 3px solid var(--mn-border-subtle);
+    border-top-color: var(--mn-brand);
+    animation: mn-spin 0.8s linear infinite;
+}
+
+.mn-offline-icon {
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    margin-bottom: 4px;
+    border-radius: 50%;
+    border: 1px solid rgba(242, 63, 67, 0.35);
+    background: rgba(242, 63, 67, 0.14);
+    color: #ff7b7f;
+}
+
+.mn-offline-title {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--mn-strong);
+}
+
+.mn-offline-text {
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--mn-muted);
+}
+
+.mn-offline-help {
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--mn-muted);
+}
+
+.mn-offline-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.mn-crash-card {
+    align-self: center;
+    width: min(420px, 90%);
+    margin: auto;
+    padding: 24px;
+    border-radius: 8px;
+    border: 1px solid var(--mn-border-subtle);
+    background: var(--mn-surface-high, #2b2d31);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    text-align: center;
+}
+
+/* ---------- Settings ---------- */
+
+.mn-settings-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    border-radius: 0;
+    background: var(--background-scrim, rgba(0, 0, 0, 0.7));
+    animation: mn-fade 0.14s ease-out both;
+}
+
+.mn-settings {
+    flex: 0 1 760px;
+    width: 100%;
+    max-height: calc(var(--mn-dock-height, 100vh) - 48px);
+    overflow-y: auto;
+    padding: 24px;
+    border-radius: 8px;
+    border: 1px solid var(--mn-border-subtle);
+    background: var(--background-surface-higher, #2b2d31);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.mn-settings-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 18px;
+}
+
+.mn-settings-title {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--mn-strong);
+}
+
+.mn-settings-sub {
+    margin-top: 2px;
+    font-size: 13px;
+    color: var(--mn-muted);
+}
+
+.mn-settings-form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.mn-settings-section-title {
+    margin-top: 6px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--mn-border-subtle);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--mn-muted);
+}
+
+.mn-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.mn-label {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--mn-subtle);
+}
+
+.mn-input {
+    width: 100%;
+    height: 40px;
+    padding: 0 10px;
+    border-radius: 4px;
+    border: 1px solid var(--mn-border-subtle);
+    background: var(--mn-bg-lowest);
+    color: var(--mn-text);
+    font: inherit;
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.12s ease;
+}
+
+.mn-input:focus {
+    border-color: var(--border-focus, var(--mn-brand));
+}
+
+.mn-input:disabled {
+    opacity: 0.5;
+}
+
+.mn-input::placeholder {
+    color: var(--mn-muted);
+}
+
+.mn-hint {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--mn-muted);
+    overflow-wrap: anywhere;
+}
+
+.mn-row-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 14px;
+}
+
+.mn-row-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 14px;
+}
+
+.mn-input-row {
+    display: flex;
+    gap: 8px;
+}
+
+.mn-input-row .mn-input {
+    flex: 1;
+    min-width: 0;
+}
+
+.mn-browse {
+    flex-shrink: 0;
+    height: 40px;
+}
+
+.mn-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 14px;
+    line-height: 1.35;
+    color: var(--mn-text);
+    cursor: pointer;
+}
+
+.mn-check input {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin: 1px 0 0;
+    accent-color: var(--mn-brand);
+}
+
+.mn-error-box {
+    padding: 8px 12px;
+    border-radius: 4px;
+    border: 1px solid rgba(242, 63, 67, 0.35);
+    background: rgba(242, 63, 67, 0.12);
+    color: var(--text-feedback-critical, #f9a3a5);
+    font-size: 14px;
+    line-height: 1.4;
+}
+
+.mn-notice-box {
+    padding: 8px 12px;
+    border-radius: 4px;
+    border: 1px solid rgba(35, 165, 90, 0.35);
+    background: rgba(35, 165, 90, 0.12);
+    color: var(--text-feedback-positive, #8ee6a8);
+    font-size: 14px;
+    line-height: 1.4;
+}
+
+.mn-settings-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.mn-spacer {
+    flex: 1;
+}
+
+.mn-logs-actions {
+    margin-top: 0;
+}
+
+.mn-logs {
+    margin: 0;
+    max-height: 220px;
+    overflow: auto;
+    padding: 10px 12px;
+    border-radius: 4px;
+    border: 1px solid var(--mn-border-subtle);
+    background: var(--mn-bg-lowest);
+    color: var(--mn-subtle);
+    font-family: var(--font-code, Consolas, "Courier New", monospace);
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* ---------- Server list button ---------- */
+
+/* ---------- Native DM-list row ---------- */
+
+/* When Discord's real DM rows are present (live client), the notes row is a
+   clone of that native row, so Discord's own CSS styles it pixel-for-pixel.
+   The rules below are only the fallback for environments without a template. */
+.mn-dm-li:not(.mn-dm-native) {
+    box-sizing: border-box;
+    margin: 0 0 0 8px;
+    padding: 1px 0;
+    height: 44px;
+    list-style: none;
+}
+
+.mn-dm-li:not(.mn-dm-native) .mn-dm-entry {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    box-sizing: border-box;
+    height: 42px;
+    margin: 0 4px 0 0;
+    padding: 0 8px;
+    border-radius: 8px;
+    color: var(--channels-default, oklab(0.677774 0.00174385 -0.0101101));
+    font-family: var(--font-primary, "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif);
+    font-size: 16px;
+    font-weight: 400;
+    line-height: 20px;
+    text-decoration: none;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    outline: none;
+}
+
+.mn-dm-li:not(.mn-dm-native) .mn-dm-entry:hover {
+    background: var(--background-mod-subtle, oklab(0.678923 0.00325415 -0.0111644 / 0.12));
+    color: var(--interactive-text-hover, oklab(0.952693 0.000792831 -0.00253612));
+}
+
+.mn-dm-li:not(.mn-dm-native) .mn-dm-entry:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--focus-primary, var(--brand-500, #5865f2));
+}
+
+.mn-dm-li:not(.mn-dm-native) .mn-dm-entry-selected,
+.mn-dm-li:not(.mn-dm-native) .mn-dm-entry-selected:hover {
+    background: var(--background-mod-normal, oklab(0.678923 0.00325415 -0.0111644 / 0.2));
+    color: var(--interactive-text-selected, oklab(0.952693 0.000792831 -0.00253612));
+}
+
+.mn-dm-entry-avatar {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--brand-560, #4752c4);
+    color: #fff;
+}
+
+.mn-dm-entry-avatar svg {
+    width: 18px;
+    height: 18px;
+}
+
+.mn-dm-entry-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Avatar inside the cloned native DM row. */
+.mn-dm-avatar {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--brand-560, #4752c4);
+    color: #fff;
+}
+
+.mn-dm-avatar svg {
+    width: 18px;
+    height: 18px;
+}
+
+/* ---------- Motion ---------- */
+
+@keyframes mn-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes mn-spin {
+    to { transform: rotate(360deg); }
+}
+
+@keyframes mn-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .mn-root *,
+    .mn-root *::before,
+    .mn-root *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+    }
+}

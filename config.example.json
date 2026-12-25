@@ -1,0 +1,13 @@
+{
+  "memosUrl": "http://127.0.0.1:5230",
+  "memosDataDir": "",
+  "memosManage": true,
+  "memosBinary": "",
+  "username": "owner",
+  "pat": "",
+  "backupDir": "",
+  "retention": 14,
+  "backupIntervalMinutes": 360,
+  "port": 5321,
+  "collapseAfterSeconds": 120
+}

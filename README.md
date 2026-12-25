@@ -1,0 +1,71 @@
+# Memos Notes — Discord × Memos
+
+A Vencord userplugin plus a small local service that turns a private Discord DM-style conversation into **Memos** notes.
+
+- Every message you send becomes a Memos note (local-first, synced to your own pinned Memos 26.11.3 instance).
+- Notes live in a **Memos Notes** row in Discord's Direct Messages list, ordered like a normal conversation (it sinks below conversations with newer messages).
+- Notes are editable, taggable (`#tag`), pinnable, copyable, searchable, filterable and deletable.
+- Bubbles can be dragged around with a floaty spring feel; they never overlap, never clip off-screen, push neighbours away while you drag, and can be put back into the conversation.
+- Snapshots of the Memos database (plus assets) are written automatically to a backup folder you choose, verified and pruned by retention.
+- The local core runs at logon and starts Memos automatically; settings, notes, positions, tokens and backups survive restarts and Discord updates.
+
+> Nothing in the plugin posts to Discord servers. Notes are stored in your local Memos instance and in the local core's SQLite state database.
+
+## Architecture
+
+```
+Discord desktop + Vencord
+  └─ userplugin memosNotes (src/userplugins/memosNotes)
+       ├─ UI: React view styled as a native Discord DM (portal.tsx, ui/)
+       ├─ native bridge (native.ts): folder picker + token file reads
+       └─ HTTP to 127.0.0.1:5321 (bearer token in core-token.txt)
+Local core (src/core, installed to %APPDATA%\MemosNotes\app)
+  ├─ HTTP RPC server (port 5321, loopback only)
+  ├─ state.db (notes outbox/cache, positions, sync/backup status)
+  ├─ NotesSync: local-first create/update/delete + reconcile with Memos
+  ├─ BackupScheduler + backup engine (VACUUM INTO snapshots)
+  └─ Memos supervisor: runs pinned memos.exe (127.0.0.1:5230)
+Pinned Memos 26.11.3 (.cache/memos/26.11.3/memos.exe)
+```
+
+## Documentation
+
+| Document | What it covers |
+| --- | --- |
+| [docs/SETUP.md](docs/SETUP.md) | Prerequisites, install, first run, settings, updating |
+| [docs/BACKUP-RESTORE.md](docs/BACKUP-RESTORE.md) | Automatic backups, manual backup, restore and disaster recovery |
+| [docs/SMOKE-TEST.md](docs/SMOKE-TEST.md) | Post-install / post-update manual smoke test checklist |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Diagnostics, common failures, uninstall |
+| [docs/USER-DECISION-MAP.md](docs/USER-DECISION-MAP.md) | Every user decision → behavior → automated test coverage → manual step |
+| [docs/CORE-PROTOCOL.md](docs/CORE-PROTOCOL.md) | RPC methods, validation limits, error model, state DB |
+
+## Project layout
+
+```
+src/core/                 local service (server, app, sync, backup, supervisor, state DB)
+src/shared/               protocol constants/types + shared note/tag helpers
+src/userplugins/memosNotes/  Vencord plugin (UI, portal/DM row, native bridge, styles)
+scripts/                  install / uninstall / diagnostics / backup / restore / sync helpers
+tests/                    unit, integration and journey suites (Vitest + jsdom)
+docs/                     user and operator documentation
+```
+
+## Development / verification
+
+```bash
+npm install
+npm run typecheck        # tsc --noEmit
+npm test                 # all suites (unit + integration + journeys)
+npm run test:unit
+npm run test:integration
+npm run test:journeys
+```
+
+The test suites cover the core HTTP protocol, state persistence, sync against an in-memory fake Memos, real SQLite backup/restore, background timers (fake timers + real I/O), the operational PowerShell scripts, the React UI behavior and full user journeys.
+
+## Security notes
+
+- The core listens on `127.0.0.1` only and requires a random bearer token stored in `<home>\core-token.txt`.
+- `config.json` (contains the Memos PAT) and `core-token.txt` are written with owner-only permissions.
+- Diagnostics and error messages redact `memos_pat_…`, `Bearer …` headers and `"pat"` JSON values.
+- The plugin's native bridge only reads the fixed token/config files and calls the local core RPC; folder selection uses the native dialog.

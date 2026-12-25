@@ -1,0 +1,62 @@
+# Smoke test checklist
+
+Run this after installing, updating, or changing the plugin/core. Use a few obviously test notes; do not type anything sensitive (notes are stored in your local Memos and backups).
+
+## Core and connection
+
+- [ ] `powershell -ExecutionPolicy Bypass -File scripts\diagnostics.ps1` shows the data home, `core-token.txt: present`, `Core health` with `ok=True app=MemosNotes`, and no secrets in the output.
+- [ ] Open Discord → **Memos Notes** row appears in the Direct Messages list under the heading.
+- [ ] Header shows "Memos Notes"; subtitle/status becomes `Synced · Memos 26.11.3` and the status dot is green.
+- [ ] The header icons are muted gray when idle and brighten when active/hovered (Pinned button turns bright when toggled on; Members button turns bright while the member list is open).
+
+## Sending, editing, organising
+
+- [ ] Type a note in the composer and press **Enter** → bubble appears immediately, then shows as synced.
+- [ ] **Shift+Enter** inserts a newline without sending; an empty/whitespace-only message is rejected.
+- [ ] Send a long note (> a few lines) → it folds after *Auto-collapse notes after* seconds; **Show more** expands it.
+- [ ] Hover a bubble → action buttons appear (Edit, Pin, Copy, Delete; plus Put back for detached notes).
+- [ ] Edit a note via the pencil (or right-click → Edit Note): change text and press **Enter** or Save → note updates and shows "edited". **Escape** cancels without saving.
+- [ ] Click the **Tag Note** button beside Edit on a bubble (or right-click → Tag Note): an inline tag editor opens prefilled with its `#tags`; every tag already used by any note appears as a clickable chip (selected ones highlighted) — click one to add it to the note, click it again to remove it; you can also type tags (`work ideas` or `#work, #ideas`) with a live chip preview; **Enter** or Save updates the note's tags (and refreshes the tag bar); **Cancel/Escape/backdrop** closes without saving; invalid tags or removing every tag from a tags-only note show an inline error; the bubble can't be dragged while tagging.
+- [ ] The tag bar is always visible above the conversation: with no tags it shows "No tags yet — add #tag to a note" and an **# Add tag** button; click **# Add tag** and it inserts `#` into the composer and focuses it. Once tags exist, **# Add tag** opens a menu listing every existing tag (checkmark when the composer already has it) — click tags to add/remove them from the note text, or **New tag…** to insert `#`; Escape, outside click, or clicking the button again closes the menu. Include `#tag` in notes → tag chips appear under the note and in the tag bar. Click a chip or the top tag filter → conversation filters to that tag; click again or **All** to clear.
+- [ ] Memos tag grammar works for hierarchical, emoji and long tags: a note with `#project/2024` and `#launch🚀` shows both as separate single chips (the `/` stays part of the tag), and a tag longer than 63 characters is kept whole rather than cut off.
+- [ ] Search box filters notes as you type (case-insensitive); Clear button and Escape clear it.
+- [ ] Pin a note → it moves to the **Pinned** section at the top; header Pinned button shows the pinned-only view, and Unpin restores it to the conversation.
+- [ ] Copy a note → text is copied and a toast/banner confirms it.
+- [ ] Delete a note → confirmation dialog appears; **Cancel/Escape** keeps it, **Delete** removes it (offline: note is removed locally and delete syncs later).
+- [ ] Right-click a bubble → native-style menu with Edit, Pin/Unpin, Copy, Put Back (if floating), Delete.
+
+## Conversation behaviour
+
+- [ ] Send notes from two different times/days → Discord-style date dividers and grouped headers appear (consecutive notes from you within 7 minutes use compact style, full header at group start, for pinned/edited/pending/floating notes).
+- [ ] Type a message into another Discord DM/channel, then look at the DM list → **Memos Notes** sinks below conversations with newer messages; when you send a new note it rises above older conversations again.
+- [ ] Click another conversation, then back to Memos Notes → the notes pane hides while away and returns with your notes and detached positions intact. The pane never appears as a server/channel button in the top-left.
+- [ ] Toggle the **Members** button → the member list opens/closes with Discord's native styling; the header doesn't break.
+
+## Floating bubbles
+
+- [ ] Drag a note by any non-button part of its whole rect (bubble text, author name/header, avatar, tag row, action-rail background) → the whole note row follows the pointer with a floaty spring tilt; while dragging, neighbouring notes are only preview-shifted and snap back if you cancel. Buttons/tags still click normally and never start a drag.
+- [ ] Drop a note near the right/bottom edge or while the conversation is scrolled → it stays inside the visible conversation area with padding; it never clips off-screen.
+- [ ] Drop a note onto/next to others → while dragging, neighbours only preview-shift (fast, no freezing); on drop, notes within the dragged note's whole rect plus 20 px padding are pushed away radially in every direction (away from the dragged note, up/down/sideways and diagonally, not only down vertically); pushes blocked by a viewport edge slide along another axis or to the nearest free spot; no two notes overlap, even when several floating notes are packed tightly (on drop a global packing solver repacks all floating notes overlap-free inside the visible area, and the drop settles promptly); if there is genuinely not enough room, a toast/banner says so.
+- [ ] Send a new note while some notes float → the new note always appends vertically at the bottom of the conversation flow.
+- [ ] Drag a note back to the original spot (tiny movement) → treated as a click, stays in the flow.
+- [ ] Put a detached note back (tool button, context menu, or "Put back in conversation") → it returns to its timeline position.
+- [ ] Resize the Discord window, toggle Members, or scroll a floating note out of view → floating notes are re-clamped back into view.
+- [ ] Switch away and back, or restart Discord → detached positions are restored.
+
+## Backups, settings, persistence
+
+- [ ] Click the **Memos Notes** header title → Settings opens.
+- [ ] Set **Backup folder** with **Browse…** (native folder picker) and save → an immediate snapshot folder `backup-…` appears in that folder with `manifest.json` and `memos_prod.db`; the status updates.
+- [ ] **Back up now** creates another snapshot; **Show recent logs** displays redacted log lines.
+- [ ] Invalid settings (relative path, backup inside the data folder, out-of-range interval/retention, bad URL) show inline errors and keep the panel open.
+- [ ] Set retention 2 with an interval of 5 minutes (or leave it and wait): automatic backups run on schedule and older snapshots beyond retention are pruned. After a restart, an overdue backup runs within seconds.
+- [ ] `scripts\restore.ps1 -List` lists snapshots as `ok` with memo counts.
+- [ ] Restart Discord and the core (restart PC or stop/start core): notes, pins, tags, detached positions, settings and backup stats are still there.
+- [ ] Quit the core (or simulate offline) → the pane shows "Can't reach the Memos Notes core" with Retry; start it again → Retry reconnects and any locally queued notes sync.
+- [ ] Disable network/Memos briefly while sending → note is saved locally with a pending/sync indicator, **Retry** appears on error, and it syncs automatically once Memos is back.
+
+## Native parity spot checks
+
+- [ ] Header layout matches Discord's DM: avatar left, title + status, right-aligned call/video/pinned/invite/members buttons, search box in the same place.
+- [ ] Rows match Discord's message geometry: 48 px rows, avatar size/position, author name/time font, muted timestamp, date dividers, composer at the bottom with rounded input.
+- [ ] Clicking unsupported Discord-only controls (call, video, invite, attach, gift, GIF, sticker) shows a friendly "not part of Memos Notes" toast instead of doing nothing or throwing.

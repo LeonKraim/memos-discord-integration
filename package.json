@@ -1,0 +1,38 @@
+{
+  "name": "memos-notes-discord",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Memos Notes: a Vencord plugin that turns a private chat inside Discord into Memos notes, with floaty draggable bubbles and automatic backups to a user-chosen folder.",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "test:journeys": "vitest run tests/journeys",
+    "test:watch": "vitest",
+    "fetch:memos": "node scripts/fetch-memos.mjs",
+    "core": "node src/core/index.ts",
+    "core:backup-now": "node src/core/backup-cli.ts --now",
+    "core:restore": "node src/core/restore-cli.ts"
+  },
+  "devDependencies": {
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.15",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "jsdom": "31.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

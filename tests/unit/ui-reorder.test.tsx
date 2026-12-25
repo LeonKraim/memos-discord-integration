@@ -1,0 +1,460 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import MemosChatView, {
+    clampNotePosition,
+    DRAG_DETACH_THRESHOLD,
+    resetViewDraftForTests,
+} from "../../src/userplugins/memosNotes/ui/MemosChatView.tsx";
+import type { Note } from "../../src/userplugins/memosNotes/types.ts";
+import { makeFakeCore, type FakeCoreOptions } from "../helpers/fake-client.ts";
+
+async function loaded(opts: FakeCoreOptions = {}) {
+    const core = makeFakeCore(opts);
+    const onClose = vi.fn();
+    const utils = render(<MemosChatView client={core.client} onClose={onClose} pollMs={0} />);
+    const { container } = utils;
+    await screen.findByLabelText("New note");
+    // Wait until the initial fetch has rendered every note and its layout
+    // effects have settled, so tests can install synthetic layout numbers
+    // without racing the load effect (which would re-clamp floating notes).
+    const expected = opts.notes?.length ?? 0;
+    await waitFor(() => {
+        expect(container.querySelectorAll(".mn-bubble-row")).toHaveLength(expected);
+    });
+    await act(async () => {});
+    return { core, onClose, ...utils };
+}
+
+function rowIds(container: HTMLElement): Array<string | null> {
+    return [...container.querySelectorAll(".mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
+}
+
+function row(container: HTMLElement, id: string): HTMLElement {
+    return container.querySelector(`.mn-bubble-row[data-note-id="${id}"]`) as HTMLElement;
+}
+
+function bubble(container: HTMLElement, id: string): HTMLElement {
+    return row(container, id).querySelector(".mn-bubble") as HTMLElement;
+}
+
+function threeNotes(): FakeCoreOptions {
+    return {
+        notes: [
+            { id: "a", content: "first", createdAt: "2026-12-24T10:00:00.000Z" },
+            { id: "b", content: "second", createdAt: "2026-12-24T10:01:00.000Z" },
+            { id: "c", content: "third", createdAt: "2026-12-24T10:02:00.000Z" },
+        ] as Array<Partial<Note> & { content: string; id: string }>,
+    };
+}
+
+/** Give a row and the scroll content deterministic layout numbers (jsdom has no layout). */
+function mockLayout(container: HTMLElement, id: string, box: { left: number; top: number; w: number; h: number }, inner?: { w: number; scrollH: number; clientH: number }) {
+    const el = row(container, id);
+    Object.defineProperty(el, "offsetLeft", { configurable: true, value: box.left });
+    Object.defineProperty(el, "offsetTop", { configurable: true, value: box.top });
+    Object.defineProperty(el, "offsetWidth", { configurable: true, value: box.w });
+    Object.defineProperty(el, "offsetHeight", { configurable: true, value: box.h });
+    if (inner) {
+        const innerEl = container.querySelector(".mn-scroll-inner") as HTMLElement;
+        Object.defineProperty(innerEl, "clientWidth", { configurable: true, value: inner.w });
+        Object.defineProperty(innerEl, "scrollHeight", { configurable: true, value: inner.scrollH });
+        const scroller = container.querySelector(".mn-scroll") as HTMLElement;
+        Object.defineProperty(scroller, "clientHeight", { configurable: true, value: inner.clientH });
+    }
+}
+
+async function drag(container: HTMLElement, id: string, from: { x: number; y: number }, by: { x: number; y: number }) {
+    fireEvent.pointerDown(bubble(container, id), { clientX: from.x, clientY: from.y, button: 0 });
+    fireEvent.pointerMove(window, { clientX: from.x + by.x, clientY: from.y + by.y });
+    await act(async () => {
+        fireEvent.pointerUp(window);
+    });
+}
+
+beforeEach(() => {
+    resetViewDraftForTests();
+});
+
+afterEach(() => {
+    cleanup();
+});
+
+describe("free positioning of notes", () => {
+    it("detaches a note from the flow and pins it where it was dropped", async () => {
+        const { container, core } = await loaded(threeNotes());
+        expect(rowIds(container)).toEqual(["a", "b", "c"]);
+        mockLayout(container, "c", { left: 16, top: 220, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+
+        // Move +320 right and -200 up from its natural place.
+        await drag(container, "c", { x: 100, y: 500 }, { x: 320, y: -200 });
+
+        const c = row(container, "c");
+        expect(c.className).toContain("mn-bubble-row-floating");
+        expect(c.getAttribute("data-floating")).toBe("true");
+        expect(c.style.left).toBe("336px");
+        expect(c.style.top).toBe("20px");
+        expect(c.closest(".mn-float-notes")).not.toBeNull();
+        // The remaining flow rows stay in the timeline.
+        expect(rowIds(container)).toEqual(["a", "b", "c"]);
+        expect(row(container, "a").closest(".mn-float-notes")).toBeNull();
+        expect(row(container, "b").closest(".mn-float-notes")).toBeNull();
+        // Persisted through the core, not browser storage.
+        expect(core.callsOf("saveNotePositions")).toEqual([{ positions: { c: { x: 336, y: 20 } } }]);
+        expect(core.positions).toEqual({ c: { x: 336, y: 20 } });
+        expect(core.callsOf("updateNote")).toEqual([]);
+    });
+
+    it("clamps drops to the visible conversation area in both axes", async () => {
+        const { container, core } = await loaded(threeNotes());
+        mockLayout(container, "b", { left: 16, top: 70, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+
+        await drag(container, "b", { x: 100, y: 200 }, { x: 5000, y: 5000 });
+        expect(row(container, "b").style.left).toBe("492px"); // 800 - 300 - 8
+        expect(row(container, "b").style.top).toBe("532px"); // visible 600 - 60 - 8
+
+        await drag(container, "b", { x: 400, y: 400 }, { x: -9000, y: -9000 });
+        expect(row(container, "b").style.left).toBe("8px");
+        expect(row(container, "b").style.top).toBe("8px");
+        expect(core.positions.b).toEqual({ x: 8, y: 8 });
+    });
+
+    it("clamps drops to the visible viewport when the conversation is scrolled", async () => {
+        const { container, core } = await loaded(threeNotes());
+        mockLayout(container, "b", { left: 16, top: 70, w: 300, h: 60 }, { w: 800, scrollH: 1400, clientH: 600 });
+        // Flush the initial-effects pass (note-arrival auto-scroll can touch
+        // scrollTop while jsdom reports scrollHeight 0) before setting it.
+        await act(async () => {});
+        const scroller = container.querySelector(".mn-scroll") as HTMLElement;
+        scroller.scrollTop = 300;
+
+        // Too far up lands below the scrolled-off area + padding.
+        await drag(container, "b", { x: 100, y: 200 }, { x: 0, y: -5000 });
+        expect(row(container, "b").style.top).toBe("308px"); // 300 + 8
+        expect(core.positions.b).toEqual({ x: 16, y: 308 });
+
+        // The row is re-mounted in the floating layer; give it layout numbers again.
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 });
+        // Too far down lands above the visible bottom edge - padding.
+        await drag(container, "b", { x: 100, y: 200 }, { x: 0, y: 5000 });
+        expect(row(container, "b").style.top).toBe("832px"); // 900 - 60 - 8
+        expect(core.positions.b).toEqual({ x: 16, y: 832 });
+    });
+
+    it("keeps the dragged bubble inside the visible area while the pointer moves", async () => {
+        const { container, core } = await loaded(threeNotes());
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 1400, clientH: 600 });
+
+        fireEvent.pointerDown(bubble(container, "a"), { clientX: 100, clientY: 100, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 5000, clientY: 5000 });
+        // Base (16,20) clamped to x 492, y 532 => offset (476, 512).
+        const transform = row(container, "a").style.transform;
+        expect(transform).toContain("translate3d(476px, 512px, 0px)");
+
+        fireEvent.pointerMove(window, { clientX: -5000, clientY: -5000 });
+        const back = row(container, "a").style.transform;
+        expect(back).toContain("translate3d(-8px, -12px, 0px)");
+
+        await act(async () => {
+            fireEvent.pointerUp(window);
+        });
+        // Dropped at the far top-left: clamped to the 8px padding corner.
+        expect(core.positions.a).toEqual({ x: 8, y: 8 });
+        expect(row(container, "a").style.left).toBe("8px");
+        expect(row(container, "a").style.top).toBe("8px");
+    });
+
+    it("re-clamps floating notes into view when the layout changes", async () => {
+        const { container, core } = await loaded({
+            ...threeNotes(),
+            positions: { b: { x: 700, y: 900 } },
+        });
+        // Window is small: inner 800x1200, visible height 400.
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 }, { w: 800, scrollH: 1200, clientH: 400 });
+        await act(async () => {
+            window.dispatchEvent(new Event("resize"));
+            await Promise.resolve();
+        });
+        expect(core.positions.b).toEqual({ x: 492, y: 332 }); // 800-300-8, 400-60-8
+        expect(row(container, "b").style.left).toBe("492px");
+        expect(row(container, "b").style.top).toBe("332px");
+    });
+
+    it("re-clamps floating notes when the member list toggles", async () => {
+        const { container, core } = await loaded({
+            ...threeNotes(),
+            positions: { b: { x: 600, y: 20 } },
+        });
+        // Sidebar open: narrower conversation, note starts partially off-screen.
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 }, { w: 600, scrollH: 600, clientH: 600 });
+        const toggle = container.querySelector('button[aria-label="Hide Member List"]') as HTMLElement;
+        await act(async () => {
+            fireEvent.click(toggle);
+        });
+        expect(core.positions.b).toEqual({ x: 292, y: 20 }); // 600-300-8
+        expect(row(container, "b").style.left).toBe("292px");
+    });
+
+    it("moves an already floating note relative to its saved position", async () => {
+        const { container, core } = await loaded({ ...threeNotes(), positions: { b: { x: 200, y: 40 } } });
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+
+        await drag(container, "b", { x: 250, y: 100 }, { x: -120, y: 130 });
+        expect(core.positions.b).toEqual({ x: 80, y: 170 });
+        expect(row(container, "b").style.left).toBe("80px");
+        expect(row(container, "b").style.top).toBe("170px");
+        // Still exactly one save per drop; never re-added to the flow.
+        expect(core.callsOf("saveNotePositions")).toHaveLength(1);
+        expect(row(container, "b").closest(".mn-float-notes")).not.toBeNull();
+    });
+
+    it("restores saved positions when the view is reopened", async () => {
+        const first = await loaded(threeNotes());
+        mockLayout(first.container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        await drag(first.container, "a", { x: 100, y: 100 }, { x: 300, y: 150 });
+        expect(first.core.positions).toEqual({ a: { x: 316, y: 170 } });
+        first.unmount();
+
+        // A fresh view over the same core state loads the saved spot.
+        const second = render(<MemosChatView client={first.core.client} onClose={vi.fn()} pollMs={0} />);
+        await screen.findByLabelText("New note");
+        const a = second.container.querySelector('.mn-bubble-row[data-note-id="a"]') as HTMLElement;
+        expect(a.className).toContain("mn-bubble-row-floating");
+        expect(a.style.left).toBe("316px");
+        expect(a.style.top).toBe("170px");
+        expect(second.container.querySelectorAll(".mn-float-notes .mn-bubble-row")).toHaveLength(1);
+        // Loading itself does not write.
+        expect(first.core.callsOf("saveNotePositions")).toHaveLength(1);
+    });
+
+    it("treats tiny pointer jitter as a click and leaves the note in the flow", async () => {
+        const { container, core } = await loaded(threeNotes());
+        mockLayout(container, "b", { left: 16, top: 70, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        const tiny = DRAG_DETACH_THRESHOLD - 1;
+        await drag(container, "b", { x: 100, y: 100 }, { x: tiny, y: 0 });
+        expect(row(container, "b").className).not.toContain("mn-bubble-row-floating");
+        expect(row(container, "b").style.left).toBe("");
+        expect(core.callsOf("saveNotePositions")).toEqual([]);
+        expect(core.callsOf("getNotePositions")).toHaveLength(1);
+        expect(rowIds(container)).toEqual(["a", "b", "c"]);
+    });
+
+    it("puts a floating note back into the conversation", async () => {
+        const { container, core } = await loaded({ ...threeNotes(), positions: { b: { x: 200, y: 40 } } });
+        const b = row(container, "b");
+        expect(b.className).toContain("mn-bubble-row-floating");
+        const release = b.querySelector('button[aria-label="Put back in conversation"]') as HTMLElement;
+        expect(release).toBeTruthy();
+
+        await act(async () => {
+            fireEvent.click(release);
+        });
+        expect(row(container, "b").className).not.toContain("mn-bubble-row-floating");
+        expect(row(container, "b").style.left).toBe("");
+        expect(row(container, "b").closest(".mn-float-notes")).toBeNull();
+        expect(core.positions).toEqual({});
+        expect(core.callsOf("saveNotePositions")).toEqual([{ positions: {} }]);
+        const sectionIds = [...container.querySelectorAll(".mn-section .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
+        expect(sectionIds).toEqual(["a", "b", "c"]);
+        expect(container.querySelector(".mn-float-notes")).toBeNull();
+    });
+
+    it("keeps pin state unchanged when a pinned note is detached", async () => {
+        const { container, core } = await loaded({
+            notes: [
+                { id: "p1", content: "pinned one", pinned: true, createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "c1", content: "plain one", createdAt: "2026-12-24T10:01:00.000Z" },
+            ] as Array<Partial<Note> & { content: string; id: string }>,
+        });
+        mockLayout(container, "p1", { left: 16, top: 40, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        await drag(container, "p1", { x: 100, y: 80 }, { x: 250, y: 260 });
+        expect(row(container, "p1").getAttribute("data-pinned")).toBe("true");
+        expect(row(container, "p1").getAttribute("data-floating")).toBe("true");
+        expect(core.callsOf("updateNote")).toEqual([]);
+        expect(core.positions.p1).toEqual({ x: 266, y: 300 });
+    });
+
+    it("reports a failed position save without losing the local placement", async () => {
+        const { container, core } = await loaded(threeNotes());
+        core.failNext("saveNotePositions", { code: "internal", message: "disk full" });
+        mockLayout(container, "c", { left: 16, top: 220, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        await drag(container, "c", { x: 100, y: 500 }, { x: 100, y: -100 });
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(row(container, "c").style.left).toBe("116px");
+        expect(screen.getByText(/Couldn't save note layout: disk full/)).toBeTruthy();
+    });
+});
+
+describe("clampNotePosition", () => {
+    it("rounds and clamps when content size is known", () => {
+        expect(clampNotePosition({ x: 10.6, y: 20.4 }, { rowW: 100, rowH: 50, contentW: 400, contentH: 300 }))
+            .toEqual({ x: 11, y: 20 });
+        expect(clampNotePosition({ x: -50, y: 999 }, { rowW: 100, rowH: 50, contentW: 400, contentH: 300 }))
+            .toEqual({ x: 8, y: 242 });
+    });
+
+    it("leaves coordinates unclamped when layout size is zero", () => {
+        expect(clampNotePosition({ x: 123.4, y: -56.7 }, { rowW: 0, rowH: 0, contentW: 0, contentH: 0 }))
+            .toEqual({ x: 123, y: -57 });
+    });
+});
+
+describe("notes never overlap", () => {
+    it("pushes a floating note away when another note is dropped on top of it", async () => {
+        const { container, core } = await loaded({
+            notes: [
+                { id: "a", content: "first", createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "b", content: "second", createdAt: "2026-12-24T10:01:00.000Z" },
+            ] as Array<Partial<Note> & { content: string; id: string }>,
+            positions: { b: { x: 200, y: 100 } },
+        });
+        // b floats at 200,100 (300x60); a sits in the flow at 16,20 (300x60).
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 });
+
+        // Drag a by exactly (+184, +80) so its rect lands on b's rect.
+        await drag(container, "a", { x: 100, y: 100 }, { x: 184, y: 80 });
+
+        expect(core.positions.a).toEqual({ x: 200, y: 100 });
+        // b was pushed straight down, clear of a's padded push zone (20px).
+        expect(core.positions.b).toEqual({ x: 200, y: 180 });
+        expect(row(container, "b").style.top).toBe("180px");
+        // One save for the whole drop, containing both moved notes.
+        expect(core.callsOf("saveNotePositions")).toEqual([
+            { positions: { a: { x: 200, y: 100 }, b: { x: 200, y: 180 } } },
+        ]);
+    });
+
+    it("only fake-moves notes during the drag and commits them when the note is placed down", async () => {
+        const { container, core } = await loaded({
+            notes: [
+                { id: "a", content: "first", createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "b", content: "second", createdAt: "2026-12-24T10:01:00.000Z" },
+            ] as Array<Partial<Note> & { content: string; id: string }>,
+            positions: { b: { x: 200, y: 100 } },
+        });
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 });
+
+        fireEvent.pointerDown(bubble(container, "a"), { clientX: 100, clientY: 100, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 284, clientY: 180 });
+        // Still dragging: b only previews the push. It has not actually moved.
+        expect(row(container, "b").getAttribute("data-preview-pushed")).toBe("true");
+        expect(row(container, "b").style.transform).toBe("translate3d(0px, 80px, 0px)");
+        expect(row(container, "b").style.top).toBe("100px");
+        expect(core.positions.b).toEqual({ x: 200, y: 100 });
+        expect(core.callsOf("saveNotePositions")).toHaveLength(0);
+
+        await act(async () => {
+            fireEvent.pointerUp(window);
+        });
+        // Placing the note down commits the push.
+        expect(core.positions.a).toEqual({ x: 200, y: 100 });
+        expect(core.positions.b).toEqual({ x: 200, y: 180 });
+        expect(row(container, "b").style.top).toBe("180px");
+        expect(row(container, "b").style.transform).toBe("");
+        expect(row(container, "b").getAttribute("data-preview-pushed")).toBe("false");
+        expect(core.callsOf("saveNotePositions")).toHaveLength(1);
+    });
+
+    it("drops the fake move and leaves every note in place when a drag is cancelled", async () => {
+        const { container, core } = await loaded({
+            notes: [
+                { id: "a", content: "first", createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "b", content: "second", createdAt: "2026-12-24T10:01:00.000Z" },
+            ] as Array<Partial<Note> & { content: string; id: string }>,
+            positions: { b: { x: 200, y: 100 } },
+        });
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 });
+
+        fireEvent.pointerDown(bubble(container, "a"), { clientX: 100, clientY: 100, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 284, clientY: 180 });
+        expect(row(container, "b").getAttribute("data-preview-pushed")).toBe("true");
+        await act(async () => {
+            fireEvent.pointerCancel(window);
+        });
+        expect(row(container, "b").getAttribute("data-preview-pushed")).toBe("false");
+        expect(row(container, "b").style.transform).toBe("");
+        expect(row(container, "b").style.top).toBe("100px");
+        expect(core.positions).toEqual({ b: { x: 200, y: 100 } });
+        expect(core.callsOf("saveNotePositions")).toHaveLength(0);
+    });
+
+    it("uses the whole note rect plus 20px padding as the push zone", async () => {
+        const { container, core } = await loaded({
+            notes: [
+                { id: "a", content: "first", createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "b", content: "second", createdAt: "2026-12-24T10:01:00.000Z" },
+            ] as Array<Partial<Note> & { content: string; id: string }>,
+            positions: { b: { x: 320, y: 100 } },
+        });
+        // a's rect ends at x=316; b starts at 320: only 4px away, inside the
+        // 20px padded zone, so b gets pushed right even though the rects do
+        // not overlap.
+        mockLayout(container, "a", { left: 16, top: 100, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 });
+        fireEvent.pointerDown(bubble(container, "a"), { clientX: 100, clientY: 100, button: 0 });
+        fireEvent.pointerMove(window, { clientX: 150, clientY: 100 });
+        expect(row(container, "b").getAttribute("data-preview-pushed")).toBe("true");
+        expect(row(container, "b").style.transform).toBe("translate3d(66px, 0px, 0px)");
+        await act(async () => {
+            fireEvent.pointerUp(window);
+        });
+        // a lands at 16+50=66; b must clear 66+300+20=386.
+        expect(core.positions.a).toEqual({ x: 66, y: 100 });
+        expect(core.positions.b).toEqual({ x: 386, y: 100 });
+    });
+
+    it("slides a floating note off the timeline when a note in the flow appears under it", async () => {
+        const { container, core } = await loaded({
+            notes: [
+                { id: "a", content: "first", createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "b", content: "second", createdAt: "2026-12-24T10:01:00.000Z" },
+            ] as Array<Partial<Note> & { content: string; id: string }>,
+            positions: { b: { x: 16, y: 20 } },
+        });
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 60 });
+        // A layout pass (e.g. window resize) re-checks collisions with real sizes.
+        await act(async () => {
+            window.dispatchEvent(new Event("resize"));
+            await Promise.resolve();
+        });
+        // b overlapped timeline note a at (16,20); it is now pushed below it.
+        expect(core.positions.b).toEqual({ x: 16, y: 90 });
+        expect(row(container, "b").style.top).toBe("90px");
+    });
+
+    it("always appends a new note to the vertical flow, even when the last note was dragged away", async () => {
+        const { container, core } = await loaded(threeNotes());
+        mockLayout(container, "c", { left: 16, top: 220, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        await drag(container, "c", { x: 100, y: 500 }, { x: 320, y: -200 });
+        expect(row(container, "c").className).toContain("mn-bubble-row-floating");
+
+        fireEvent.change(screen.getByLabelText("New note"), { target: { value: "fourth note" } });
+        await act(async () => {
+            fireEvent.keyDown(screen.getByLabelText("New note"), { key: "Enter" });
+        });
+
+        await waitFor(() => {
+            expect(container.textContent).toContain("fourth note");
+        });
+        // The new note lives in the vertical timeline section (not in the floating layer).
+        const newRow = [...container.querySelectorAll(".mn-section .mn-bubble-row")].find(r => r.textContent?.includes("fourth note"));
+        expect(newRow).toBeTruthy();
+        expect(newRow!.classList.contains("mn-bubble-row-floating")).toBe(false);
+        expect((newRow as HTMLElement).style.left).toBe("");
+        expect((newRow as HTMLElement).style.top).toBe("");
+        // Only the dragged note is floating.
+        const floats = [...container.querySelectorAll(".mn-float-notes .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
+        expect(floats).toEqual(["c"]);
+        // Vertical order in the timeline is unchanged: a, b, then the new note.
+        const sectionIds = [...container.querySelectorAll(".mn-section .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
+        expect(sectionIds.slice(0, 2)).toEqual(["a", "b"]);
+        expect(sectionIds).toHaveLength(3);
+        expect(core.callsOf("createNote")).toHaveLength(1);
+    });
+});

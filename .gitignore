@@ -1,0 +1,12 @@
+node_modules/
+.cache/
+.runtime/
+vendor/
+*.log
+.gauntlet/scratch/
+.gauntlet/
+config.json
+*.db
+*.db-wal
+*.db-shm
+core-token.txt
