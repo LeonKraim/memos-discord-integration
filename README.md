@@ -20,7 +20,7 @@ A Vencord userplugin plus a small local service that turns a private Discord DM-
 
 Your Discord desktop client is patched by Vencord and loads plugins from `%APPDATA%\Vencord\dist`. The plugin itself is a Vencord userplugin in `src\userplugins\memosNotes`, and the local core is a separate Node service that runs at logon and manages the pinned Memos binary.
 
-**Prerequisites:** Windows 10/11 with Discord desktop, a Vencord checkout (with `pnpm`), Node.js 22.12 or newer on `PATH`, and PowerShell.
+**Prerequisites:** Windows 10/11 with Discord desktop, Vencord already installed/patched into your Discord client (so it loads `%APPDATA%\Vencord\dist`), a Vencord source checkout on the machine with `pnpm`, Node.js 22.12 or newer on `PATH`, and PowerShell.
 
 1. **Install project dependencies and the pinned Memos binary** (run in the project folder):
 
@@ -41,7 +41,7 @@ Your Discord desktop client is patched by Vencord and loads plugins from `%APPDA
    pnpm build
    ```
 
-   Copy the **contents** of the Vencord checkout's `dist` folder into `%APPDATA%\Vencord\dist` (overwrite existing files, including `patcher.js`, `preload.js`, `vencordDesktopMain.js`, `vencordDesktopPreload.js`, `vencordDesktopRenderer.js`, `renderer.js` and their `.css` files). Keep the folder shape flat — the files go directly in `%APPDATA%\Vencord\dist`.
+   Copy the **contents** of the Vencord checkout's `dist` folder into `%APPDATA%\Vencord\dist` (overwrite existing files, including `patcher.js`, `preload.js`, `vencordDesktopMain.js`, `vencordDesktopPreload.js`, `vencordDesktopRenderer.js`, `renderer.js` and their `.css` files). Keep the folder shape flat — the files go directly in `%APPDATA%\Vencord\dist`. Vencord has no runtime plugin folder: the synced plugin is compiled into these files by the build.
 
 3. **Install and start the local core** (from the project folder):
 

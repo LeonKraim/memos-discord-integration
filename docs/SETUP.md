@@ -3,8 +3,9 @@
 ## Prerequisites
 
 - Windows 10/11 with Discord desktop installed.
+- Vencord already installed/patched into your Discord client (so it loads `%APPDATA%\Vencord\dist`).
 - Node.js **22.12 or newer** on `PATH` (the core runs TypeScript directly with Node's type stripping).
-- A Vencord checkout with its normal build tooling (`pnpm`, see Vencord's own docs).
+- A Vencord source checkout with its normal build tooling (`pnpm`, see Vencord's own docs).
 - No admin rights are needed for the core: everything installs under `%APPDATA%\MemosNotes`.
 
 ## 1. Get the project dependencies and pinned Memos
@@ -27,7 +28,7 @@ node scripts\sync-plugin.mjs
 
 This copies `src\userplugins\memosNotes` into `<vencord>\src\userplugins\memosNotes` (removing stale files).
 
-Build Vencord (for example `pnpm buildStandalone` inside the Vencord checkout), then copy its `dist` output to `%APPDATA%\Vencord\dist`. Restart Discord afterwards. Enable **Memos Notes** in Vencord settings if it is not enabled automatically.
+Inside the Vencord checkout run `pnpm install` and `pnpm build`, then copy the **contents** of its `dist` folder to `%APPDATA%\Vencord\dist` (overwrite existing files). Restart Discord afterwards. Enable **Memos Notes** in Vencord settings if it is not enabled automatically.
 
 After a Vencord or Discord update, repeat the build/copy step and restart Discord. Notes and settings live outside Discord, so the update does not erase them.
 
