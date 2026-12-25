@@ -36,6 +36,8 @@ The core is a loopback HTTP service (`http://127.0.0.1:<port>`, default 5321). T
 | `finishAttachment` | `{ uploadId }` | `{ attachment }` | Finalizes the staged file (`local/<uploadId>` with final size); idempotent. |
 | `cancelAttachment` | `{ uploadId }` | `{ ok: true }` | Deletes the staged files. |
 | `getAttachment` | `{ name }` | `{ attachment: { name, filename, type, size, content(base64) } }` | `local/<uploadId>` reads staged bytes; `attachments/<uid>` fetches from Memos with auth. |
+| `fetchRemoteImage` | `{ url }` | `{ image: { filename, type, size, content(base64) } }` | Fetches a linked image in the core (http/https only, no URL credentials, 15 s timeout, redirects followed, ≤10 MiB and max 10 MB enforced, image MIME/sniff checks, sanitized filename) so renderer markup editing is not blocked by CORS. |
+| `replaceAttachment` | `{ name, uploadId }` | `{ attachment, note }` | Replaces an existing image attachment in place from a finished staged upload and consumes that upload. `local/<id>` overwrites the staged bytes under the same upload id; `attachments/<uid>` uses Memos 26.11's chunked `POST /api/attachments:upload` with `replaceAttachment` (44 KiB chunks, honouring server `maxChunkSize`). An upload still attached to a note is never discarded on failure. |
 
 `createNote` accepts `attachments?: string[]` (upload ids returned by `beginAttachment`; max 10, deduplicated, each upload claimable by one note). Notes with attachments may have empty content. Sync uploads staged bytes to Memos via `POST /api/attachments` and swaps each `local/<uploadId>` entry for Memos' `attachments/<uid>`; unreferenced staged uploads are pruned after 24 h.
 

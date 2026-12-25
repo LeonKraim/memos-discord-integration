@@ -70,7 +70,7 @@ function makeMemosDb(file: string): void {
 }
 
 describe("journey: floaty rearrangeable notes", () => {
-    it("drags a note free, appends new notes vertically, and puts the note back", async () => {
+    it("drags a note free, spawns a new note in the lowest free point, and puts notes back", async () => {
         const j = makeJourney();
         journeys.push(j);
         const [a, b, c] = await seedCoreNotes(j, ["first note", "second note", "third note"]);
@@ -79,7 +79,9 @@ describe("journey: floaty rearrangeable notes", () => {
         // Wait until the core-synced notes are rendered in the conversation order.
         await waitFor(() => expect(rowsInFlow(container)).toEqual([a, b, c]));
 
-        mockLayout(container, c, { left: 16, top: 220, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, a, { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, b, { left: 16, top: 90, w: 300, h: 60 });
+        mockLayout(container, c, { left: 16, top: 220, w: 300, h: 60 });
         await drag(container, c, { x: 100, y: 500 }, { x: 320, y: -200 });
 
         await waitFor(() => expect(row(container, c).getAttribute("data-floating")).toBe("true"), { timeout: 4000 });
@@ -88,7 +90,8 @@ describe("journey: floaty rearrangeable notes", () => {
         expect(row(container, c).closest(".mn-float-notes")).not.toBeNull();
         await waitFor(async () => expect(await corePositions(j)).toEqual({ [c]: { x: 336, y: 20 } }), { timeout: 4000 });
 
-        // Sending a new note keeps it in the vertical conversation flow.
+        // With c detached, a new note spawns at the lowest free point below
+        // every rendered note (b bottom 150 -> y 160), not under the timeline.
         const input = screen.getByLabelText("New note") as HTMLTextAreaElement;
         fireEvent.change(input, { target: { value: "fourth note #fresh" } });
         fireEvent.keyDown(input, { key: "Enter" });
@@ -96,18 +99,38 @@ describe("journey: floaty rearrangeable notes", () => {
         const allNotes = ((await j.app.rpc("listNotes", {})) as { notes: Array<{ id: string; content: string }> }).notes;
         const d = allNotes.find(n => n.content === "fourth note #fresh")!.id;
         await waitFor(() => expect(row(container, d)).toBeTruthy(), { timeout: 4000 });
-        expect(row(container, d).getAttribute("data-floating")).toBe("false");
-        expect(row(container, d).closest(".mn-float-notes")).toBeNull();
-        expect(row(container, d).closest(".mn-section")).not.toBeNull();
-        expect(rowsInFlow(container)).toEqual([a, b, d]);
-        expect([...container.querySelectorAll(".mn-float-notes .mn-bubble-row")].map(r => r.getAttribute("data-note-id"))).toEqual([c]);
+        expect(row(container, d).getAttribute("data-floating")).toBe("true");
+        expect(row(container, d).closest(".mn-float-notes")).not.toBeNull();
+        expect(row(container, d).closest(".mn-section")).toBeNull();
+        expect(row(container, d).style.left).toBe("16px");
+        expect(row(container, d).style.top).toBe("160px");
+        expect(rowsInFlow(container)).toEqual([a, b]);
+        await waitFor(() => {
+            const floats = [...container.querySelectorAll(".mn-float-notes .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
+            expect(floats.sort()).toEqual([c, d].sort());
+        }, { timeout: 4000 });
+        await waitFor(async () => expect(await corePositions(j)).toEqual({
+            [c]: { x: 336, y: 20 },
+            [d]: { x: 16, y: 160 },
+        }), { timeout: 4000 });
+        expect(row(container, d).style.left).toBe("16px");
+        expect(row(container, d).style.top).toBe("160px");
         await waitFor(() => expect(j.fake.getMemoDirect(d)?.tags).toContain("fresh"), { timeout: 5000 });
 
-        // Put the floating note back into the conversation flow.
+        // Put c back into the conversation flow: d stays floating where it spawned.
         fireEvent.click(within(row(container, c)).getByRole("button", { name: "Put back in conversation" }));
         await waitFor(() => expect(row(container, c).getAttribute("data-floating")).toBe("false"), { timeout: 4000 });
+        await waitFor(async () => expect(await corePositions(j)).toEqual({ [d]: { x: 16, y: 160 } }), { timeout: 4000 });
+        expect(rowsInFlow(container)).toEqual([a, b, c]);
+        expect([...container.querySelectorAll(".mn-float-notes .mn-bubble-row")].map(r => r.getAttribute("data-note-id"))).toEqual([d]);
+        expect(row(container, d).style.top).toBe("160px");
+
+        // Put d back too: the timeline is whole again and no positions remain.
+        fireEvent.click(within(row(container, d)).getByRole("button", { name: "Put back in conversation" }));
+        await waitFor(() => expect(row(container, d).getAttribute("data-floating")).toBe("false"), { timeout: 4000 });
         await waitFor(async () => expect(await corePositions(j)).toEqual({}), { timeout: 4000 });
         expect(rowsInFlow(container)).toEqual([a, b, c, d]);
+        expect(container.querySelector(".mn-float-notes")).toBeNull();
         expect(j.fake.getMemoDirect(d)?.content).toBe("fourth note #fresh");
     });
 

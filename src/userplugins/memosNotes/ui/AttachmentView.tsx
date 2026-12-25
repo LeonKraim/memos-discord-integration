@@ -11,6 +11,7 @@ interface CachedMedia {
 
 const CACHE_LIMIT = 64;
 const mediaCache = new Map<string, CachedMedia>();
+const mediaListeners = new Set<(name: string) => void>();
 
 function revokeEntry(entry: CachedMedia): void {
     if (!entry.revoke) return;
@@ -23,6 +24,21 @@ function revokeEntry(entry: CachedMedia): void {
 export function clearAttachmentCacheForTests(): void {
     for (const entry of mediaCache.values()) revokeEntry(entry);
     mediaCache.clear();
+}
+
+/**
+ * Forget cached bytes for one attachment (or all when omitted) after an
+ * in-place replacement and make every mounted attachment preview refetch.
+ */
+export function invalidateAttachmentMedia(name?: string): void {
+    if (name) dropMedia(name);
+    else {
+        for (const entry of mediaCache.values()) revokeEntry(entry);
+        mediaCache.clear();
+    }
+    for (const listener of Array.from(mediaListeners)) {
+        try { listener(name ?? ""); } catch { /* ignore */ }
+    }
 }
 
 function rememberMedia(name: string, url: string, revoke: boolean): void {
@@ -113,6 +129,17 @@ function useAttachmentMedia(name: string, type: string, client?: CoreClient) {
             cancelled = true;
         };
     }, [name, type, client, attempt]);
+
+    useEffect(() => {
+        const onInvalidate = (changed: string) => {
+            if (changed && changed !== name) return;
+            setAttempt(a => a + 1);
+        };
+        mediaListeners.add(onInvalidate);
+        return () => {
+            mediaListeners.delete(onInvalidate);
+        };
+    }, [name]);
 
     function reload() {
         dropMedia(name);

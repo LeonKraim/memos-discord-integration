@@ -30,6 +30,7 @@ describe("protocol constants", () => {
             "backupNow", "getSettings", "saveSettings", "tailLogs", "retrySync",
             "getNotePositions", "saveNotePositions",
             "beginAttachment", "appendAttachment", "finishAttachment", "cancelAttachment", "getAttachment",
+            "fetchRemoteImage", "replaceAttachment",
         ]);
         expect(new Set(CORE_METHODS).size).toBe(CORE_METHODS.length);
         expect(LIMITS).toMatchObject({

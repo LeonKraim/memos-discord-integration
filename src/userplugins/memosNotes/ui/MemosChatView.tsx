@@ -28,7 +28,7 @@ import {
     XIcon,
 } from "../icons";
 import type { CoreStatus, Note, NoteAttachment, NotePosition, NotePositions, PublicSettings } from "../types";
-import { resolveOverlaps, type LayoutRect } from "../layout";
+import { nextSpawnPosition, resolveOverlaps, type LayoutRect } from "../layout";
 import {
     applyLocalEdit,
     collectTags,
@@ -43,7 +43,7 @@ import {
     toggleTagInput,
     validateNoteText,
 } from "../util";
-import { MediaLightbox, type LightboxImage } from "./AttachmentView";
+import { invalidateAttachmentMedia, MediaLightbox, type LightboxImage } from "./AttachmentView";
 import {
     MAX_ATTACHMENTS_PER_NOTE,
     MAX_ATTACHMENT_BYTES,
@@ -264,7 +264,7 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
     const [picker, setPicker] = useState<PickerKind>(null);
     const [showMarkup, setShowMarkup] = useState(false);
-    const [markupImage, setMarkupImage] = useState<{ blob: Blob; filename: string } | null>(null);
+    const [markupImage, setMarkupImage] = useState<{ blob: Blob; filename: string; attachmentName?: string } | null>(null);
     const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
     const [mediaSending, setMediaSending] = useState<MediaSending | null>(null);
     const [recordingSeconds, setRecordingSeconds] = useState<number | null>(null);
@@ -608,8 +608,20 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
             syncState: "pending",
             attachments: uploads.map(u => u.attachment),
         };
+        // With detached/floating notes on screen, a newly typed note must not
+        // land in the timeline under one of them or far below the screen: give
+        // it the lowest free point directly below every rendered note.
+        const filteringNow = query.trim().length > 0 || tagFilter !== null;
+        const spawn = !filteringNow && floatingNotes.length > 0
+            ? nextSpawnPosition(measureRenderedNotes())
+            : null;
         setSending(true);
         setDraft("");
+        if (spawn) {
+            const next = { ...positionsRef.current, [clientId]: spawn };
+            positionsRef.current = next;
+            setPositions(next);
+        }
         replaceNote(optimistic);
         const res = await client.createNote({
             content,
@@ -619,12 +631,31 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         if (disposedRef.current) return false;
         setSending(false);
         if (res.ok) {
-            replaceNote(res.value.note);
+            const savedNote = res.value.note;
+            if (spawn) {
+                if (savedNote.id !== clientId) {
+                    const next = { ...positionsRef.current };
+                    delete next[clientId];
+                    next[savedNote.id] = spawn;
+                    positionsRef.current = next;
+                    setPositions(next);
+                    void persistPositions(next);
+                } else {
+                    void persistPositions({ ...positionsRef.current });
+                }
+            }
+            replaceNote(savedNote);
             void refresh();
             return true;
         }
         // Not persisted: drop the optimistic bubble and give the text and
         // attachments back so the user can retry.
+        if (spawn) {
+            const next = { ...positionsRef.current };
+            delete next[clientId];
+            positionsRef.current = next;
+            setPositions(next);
+        }
         removeNote(clientId);
         setDraft(restore.draft);
         if (restore.pending.length > 0) setPending(prev => [...restore.pending, ...prev]);
@@ -851,9 +882,39 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         setRecordingSeconds(null);
     }
 
-    function handleMarkupAttach(file: File) {
+    async function handleMarkupAttach(file: File) {
         setComposerError("");
-        addFiles([file]);
+        const targetName = markupImage?.attachmentName;
+        if (!targetName) {
+            // New drawing or edited linked image: attach the PNG normally.
+            addFiles([file]);
+            return;
+        }
+        // Editing an existing note attachment saves the edited PNG back into
+        // the same attachment slot (same name/UID) instead of adding a chip.
+        const staged = await startUpload(client, file).promise;
+        if (disposedRef.current) {
+            if (staged.ok) void client.cancelAttachment(staged.uploadId);
+            return;
+        }
+        if (!staged.ok) {
+            throw new Error(staged.error || "Couldn't upload the edited image");
+        }
+        const res = await client.replaceAttachment(targetName, staged.uploadId);
+        if (disposedRef.current) return;
+        if (!res.ok) {
+            void client.cancelAttachment(staged.uploadId);
+            markOfflineIfTransport(res.error.code, res.error.message);
+            throw new Error(res.error.message || "Couldn't save the edited image in place");
+        }
+        const updated = res.value.note;
+        invalidateAttachmentMedia(targetName);
+        setNotes(prev => (
+            prev.some(n => n.id === updated.id)
+                ? prev.map(n => (n.id === updated.id ? updated : n))
+                : [...prev, updated]
+        ));
+        notify("Image saved in place", "success");
     }
 
     function closeMarkup() {
@@ -862,7 +923,7 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     }
 
     async function loadImageForMarkup(media: LightboxImage): Promise<Blob> {
-        if (media.attachmentName && client) {
+        if (media.attachmentName) {
             const res = await client.getAttachment(media.attachmentName);
             if (!res.ok) throw new Error(res.error.message || "Couldn't load that image for markup");
             const data = res.value.attachment;
@@ -870,16 +931,14 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
             const bytes = base64ToBytes(data.content || "");
             return new Blob([bytes as unknown as BlobPart], { type: mime });
         }
-        let response: Response;
-        try {
-            response = await fetch(media.url);
-        } catch {
-            throw new Error("Couldn't load that image for markup");
-        }
-        if (!response.ok) throw new Error("Couldn't load that image for markup");
-        const blob = await response.blob();
-        if (blob.type && !blob.type.startsWith("image/")) throw new Error("That link isn't an image");
-        return blob;
+        // Linked images are downloaded by the local core: the Discord renderer
+        // cannot fetch arbitrary remote hosts because of CORS.
+        const res = await client.fetchRemoteImage(media.url);
+        if (!res.ok) throw new Error(res.error.message || "Couldn't load that image for markup");
+        const data = res.value.image;
+        const mime = data.type || guessMimeFromName(data.filename || media.filename) || "image/png";
+        const bytes = base64ToBytes(data.content || "");
+        return new Blob([bytes as unknown as BlobPart], { type: mime });
     }
 
     async function handleEditLightboxImage() {
@@ -890,7 +949,7 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
             if (disposedRef.current) return;
             setLightbox(null);
             setPicker(null);
-            setMarkupImage({ blob, filename: media.filename });
+            setMarkupImage({ blob, filename: media.filename, attachmentName: media.attachmentName });
             setShowMarkup(true);
         } catch (err) {
             if (disposedRef.current) return;
@@ -1137,6 +1196,29 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
             if (row.getAttribute("data-note-id") === noteId) return row;
         }
         return null;
+    }
+
+    /** Content-space rects of every rendered note (timeline flow + floating). */
+    function measureRenderedNotes(): LayoutRect[] {
+        const inner = innerRef.current;
+        if (!inner) return [];
+        const innerRect = inner.getBoundingClientRect();
+        const rects: LayoutRect[] = [];
+        for (const el of Array.from(inner.querySelectorAll<HTMLElement>(".mn-bubble-row"))) {
+            const id = el.getAttribute("data-note-id");
+            const saved = id ? positionsRef.current[id] : undefined;
+            if (el.classList.contains("mn-bubble-row-floating") && saved) {
+                rects.push({ x: saved.x, y: saved.y, w: el.offsetWidth, h: el.offsetHeight });
+                continue;
+            }
+            const box = el.getBoundingClientRect();
+            if (box.width > 0 || box.height > 0) {
+                rects.push({ x: box.left - innerRect.left, y: box.top - innerRect.top, w: box.width, h: box.height });
+            } else {
+                rects.push({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
+            }
+        }
+        return rects;
     }
 
     async function persistPositions(next: NotePositions) {

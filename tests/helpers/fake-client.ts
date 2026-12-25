@@ -102,6 +102,7 @@ export class FakeCore {
     saveFailure: { code: string; message: string } | null = null;
     uploads = new Map<string, UploadRecord>();
     serverAttachments = new Map<string, ServerAttachmentRecord>();
+    remoteImages = new Map<string, { filename: string; type: string; bytes: Uint8Array }>();
     private uploadSeq = 0;
     private failures = new Map<string, Failure>();
     private clock = Date.parse("2026-12-24T12:00:00.000Z");
@@ -220,6 +221,14 @@ export class FakeCore {
             ? new Uint8Array([...bytes].map(c => c.charCodeAt(0)))
             : bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
         this.serverAttachments.set(uid, { filename, type, bytes: data });
+    }
+
+    /** Register a remote image URL served by the core's fetchRemoteImage RPC (test helper). */
+    addRemoteImage(url: string, filename: string, type: string, bytes: Uint8Array | string | number[]): void {
+        const data = typeof bytes === "string"
+            ? new Uint8Array([...bytes].map(c => c.charCodeAt(0)))
+            : bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        this.remoteImages.set(url, { filename, type, bytes: data });
     }
 
     externalAdd(input: Partial<Note> & { content: string; id?: string }): Note {
@@ -552,6 +561,76 @@ export class FakeCore {
                             content: Buffer.from(rec.bytes).toString("base64"),
                         },
                     });
+                }
+                return this.err("invalid_input", "Invalid attachment name");
+            }
+            case "fetchRemoteImage": {
+                const url = typeof p.url === "string" ? p.url : "";
+                if (!url) return this.err("invalid_input", "Image URL is required");
+                const rec = this.remoteImages.get(url);
+                if (!rec) return this.err("internal", "Couldn't load that image from the link");
+                return this.ok({
+                    image: {
+                        filename: rec.filename,
+                        type: rec.type,
+                        size: rec.bytes.length,
+                        content: Buffer.from(rec.bytes).toString("base64"),
+                    },
+                });
+            }
+            case "replaceAttachment": {
+                const name = typeof p.name === "string" ? p.name : "";
+                const uploadId = typeof p.uploadId === "string" ? p.uploadId : "";
+                const source = this.uploads.get(uploadId);
+                if (!source || !source.finished) return this.err("not_found", "Upload not found");
+                if (source.bytes.length === 0) return this.err("invalid_input", "Attachment is empty");
+                const sourceType = (source.type || guessMimeType(source.filename, "")).toLowerCase();
+                if (!sourceType.startsWith("image/")) {
+                    return this.err("invalid_input", "Only images can be replaced in place");
+                }
+                let note: Note | undefined;
+                for (const n of this.notes.values()) {
+                    if (n.attachments.some(a => a.name === name)) {
+                        note = n;
+                        break;
+                    }
+                }
+                if (!note) return this.err("not_found", "Attachment not found");
+                if (name.startsWith("local/")) {
+                    const targetUploadId = name.slice("local/".length);
+                    if (targetUploadId === uploadId) return this.err("invalid_input", "Replacement upload must be new");
+                    const target = this.uploads.get(targetUploadId);
+                    if (!target || !target.finished) return this.err("not_found", "Attachment not found");
+                    target.filename = source.filename;
+                    target.type = sourceType;
+                    target.bytes = source.bytes;
+                    target.size = source.bytes.length;
+                    this.uploads.delete(uploadId);
+                    const attachment: NoteAttachment = {
+                        name,
+                        filename: target.filename,
+                        type: target.type,
+                        size: target.bytes.length,
+                    };
+                    note.attachments = note.attachments.map(a => (a.name === name ? attachment : a));
+                    return this.ok({ attachment, note });
+                }
+                if (name.startsWith("attachments/")) {
+                    const uid = name.slice("attachments/".length);
+                    const target = this.serverAttachments.get(uid);
+                    if (!target) return this.err("not_found", "Attachment not found");
+                    target.filename = source.filename;
+                    target.type = sourceType;
+                    target.bytes = source.bytes;
+                    this.uploads.delete(uploadId);
+                    const attachment: NoteAttachment = {
+                        name,
+                        filename: target.filename,
+                        type: target.type,
+                        size: target.bytes.length,
+                    };
+                    note.attachments = note.attachments.map(a => (a.name === name ? attachment : a));
+                    return this.ok({ attachment, note });
                 }
                 return this.err("invalid_input", "Invalid attachment name");
             }

@@ -10,6 +10,8 @@ const mock = vi.hoisted(() => ({
     zoom: 1,
     calls: [] as string[],
     exportPng: async (): Promise<Blob> => new Blob(["png-bytes"], { type: "image/png" }),
+    exportOpts: undefined as any,
+    exportCalls: [] as any[],
     lastProps: null as any,
     inserted: [] as string[],
     insertCalls: [] as Array<{ blob: Blob; opts: { background?: boolean; at?: [number, number] } | undefined }>,
@@ -33,7 +35,11 @@ vi.mock("../../src/userplugins/memosNotes/vendor/usememos-canvas/react.js", asyn
                 zoomToFit: () => { mock.zoom = 1; mock.calls.push("fit"); },
                 isDirty: () => mock.dirty,
                 isEmpty: () => mock.empty,
-                exportPng: () => mock.exportPng(),
+                exportPng: (opts?: any) => {
+                    mock.exportCalls.push(opts);
+                    mock.exportOpts = opts;
+                    return mock.exportPng();
+                },
                 markSaved: () => mock.calls.push("saved"),
                 setReadOnly: (b: boolean) => mock.calls.push(`readonly:${b}`),
                 insertImage: (f: File, opts?: { background?: boolean }) => {
@@ -43,7 +49,7 @@ vi.mock("../../src/userplugins/memosNotes/vendor/usememos-canvas/react.js", asyn
                     return mock.insertImpl ? mock.insertImpl(f, opts) : Promise.resolve();
                 },
             }), []);
-            return React.createElement("div", {
+            return React.createElement("canvas", {
                 className: props.className,
                 "data-testid": "mock-canvas",
                 "aria-label": props.ariaLabel,
@@ -69,8 +75,45 @@ beforeEach(() => {
     mock.inserted = [];
     mock.insertCalls = [];
     mock.insertImpl = null;
+    mock.exportOpts = undefined;
+    mock.exportCalls = [];
     mock.exportPng = async () => new Blob(["png-bytes"], { type: "image/png" });
 });
+
+if (typeof window !== "undefined" && typeof (window as any).PointerEvent === "undefined") {
+    class TestPointerEvent extends MouseEvent {
+        pointerType: string;
+        constructor(type: string, init: any = {}) {
+            super(type, init);
+            this.pointerType = init.pointerType ?? "mouse";
+        }
+    }
+    (window as any).PointerEvent = TestPointerEvent;
+    (globalThis as any).PointerEvent = TestPointerEvent;
+}
+
+function mockLoupeGeometry(drawImage: ReturnType<typeof vi.fn>) {
+    const ctx = {
+        save: vi.fn(),
+        restore: vi.fn(),
+        beginPath: vi.fn(),
+        arc: vi.fn(),
+        clip: vi.fn(),
+        fillRect: vi.fn(),
+        drawImage,
+        fillStyle: "",
+    };
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ctx) as any);
+    const rect = (left: number, top: number, width: number, height: number) => ({
+        left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}),
+    });
+    const getRect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("mn-markup-canvas-wrap")) return rect(10, 20, 600, 400) as DOMRect;
+        if (this.classList.contains("mn-markup-canvas")) return rect(10, 20, 300, 200) as DOMRect;
+        return rect(0, 0, 0, 0) as DOMRect;
+    });
+    return { ctx, getContext, getRect };
+}
 
 afterEach(() => {
     cleanup();
@@ -156,6 +199,8 @@ describe("MarkupModal", () => {
         expect(mock.calls).toContain("saved");
         expect(mock.calls).toContain("attach-readonly:true");
         expect(mock.calls).toContain("readonly:false");
+        // A fresh drawing uses the canvas defaults.
+        expect(mock.exportCalls).toEqual([undefined]);
     });
 
     it("shows a saving state while onAttach runs and recovers on failure", async () => {
@@ -170,9 +215,21 @@ describe("MarkupModal", () => {
             rejectAttach(new Error("disk full"));
         });
         expect(await screen.findByRole("alert")).toBeTruthy();
-        expect(screen.getByRole("alert").textContent).toContain("Couldn't export the drawing");
+        expect(screen.getByRole("alert").textContent).toContain("disk full");
         expect(onClose).not.toHaveBeenCalled();
+        expect(mock.calls).not.toContain("saved");
         expect(screen.getByRole("button", { name: "Save drawing" })).toHaveProperty("disabled", false);
+    });
+
+    it("falls back to a friendly error when onAttach rejects without a message", async () => {
+        const onAttach = vi.fn(async () => { throw new Error("   "); });
+        const onClose = vi.fn();
+        render(<MarkupModal onAttach={onAttach} onClose={onClose} initialImage={{ blob: new Blob(["x"]), filename: "pic.png" }} />);
+        const save = await screen.findByRole("button", { name: "Save drawing" });
+        await waitFor(() => expect(save).toHaveProperty("disabled", false));
+        fireEvent.click(save);
+        expect((await screen.findByRole("alert")).textContent).toContain("Couldn't save the drawing");
+        expect(onClose).not.toHaveBeenCalled();
     });
 
     it("shows an error when the PNG export fails and lets the user dismiss it", async () => {
@@ -237,6 +294,158 @@ describe("MarkupModal", () => {
         const alert = await screen.findByRole("alert");
         expect(alert.textContent).toContain("That image couldn't be added to the drawing");
         expect(screen.getByRole("button", { name: "Save drawing" })).toHaveProperty("disabled", false);
+    });
+
+    it("exports an edited existing image with no padding or upscale and keeps its PNG name", async () => {
+        const onAttach = vi.fn();
+        const onClose = vi.fn();
+        const blob = new Blob(["image-bytes"], { type: "image/jpeg" });
+        render(<MarkupModal onAttach={onAttach} onClose={onClose} initialImage={{ blob, filename: "photo.jpg" }} />);
+        const save = await screen.findByRole("button", { name: "Save drawing" });
+        await waitFor(() => expect(save).toHaveProperty("disabled", false));
+        fireEvent.click(save);
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+        expect(mock.exportCalls).toEqual([{ padding: 0, scale: 1 }]);
+        const file = onAttach.mock.calls[0][0] as File;
+        expect(file.name).toBe("photo.png");
+        expect(file.type).toBe("image/png");
+        expect(mock.calls).toContain("saved");
+
+        // Names without an extension still produce a .png name.
+        cleanup();
+        const onAttach2 = vi.fn();
+        const onClose2 = vi.fn();
+        mock.exportCalls = [];
+        render(<MarkupModal onAttach={onAttach2} onClose={onClose2} initialImage={{ blob: new Blob(["b"]), filename: "diagram" }} />);
+        const save2 = await screen.findByRole("button", { name: "Save drawing" });
+        await waitFor(() => expect(save2).toHaveProperty("disabled", false));
+        fireEvent.click(save2);
+        await waitFor(() => expect(onClose2).toHaveBeenCalledTimes(1));
+        expect((onAttach2.mock.calls[0][0] as File).name).toBe("diagram.png");
+    });
+
+    it("recovers when a PNG export fails once and is retried", async () => {
+        let fail = true;
+        mock.exportPng = async () => {
+            if (fail) {
+                fail = false;
+                throw new Error("canvas gone");
+            }
+            return new Blob(["png-bytes"], { type: "image/png" });
+        };
+        const onAttach = vi.fn();
+        const onClose = vi.fn();
+        render(<MarkupModal onAttach={onAttach} onClose={onClose} />);
+        fireEvent.click(screen.getByRole("button", { name: "Save drawing" }));
+        expect((await screen.findByRole("alert")).textContent).toContain("Couldn't export the drawing");
+        expect(onAttach).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "Save drawing" }));
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+        expect(onAttach).toHaveBeenCalledTimes(1);
+    });
+
+    it("toggles the magnifier and shows a circular loupe that follows the pointer", async () => {
+        const drawImage = vi.fn();
+        const { ctx, getContext, getRect } = mockLoupeGeometry(drawImage);
+        try {
+            render(<MarkupModal onAttach={vi.fn()} onClose={vi.fn()} />);
+            const wrap = document.querySelector(".mn-markup-canvas-wrap") as HTMLElement;
+            const toggle = screen.getByRole("button", { name: "Magnifier" });
+            expect(toggle.getAttribute("aria-pressed")).toBe("false");
+            expect(document.querySelector(".mn-markup-loupe")).toBeNull();
+
+            // Moving without the magnifier enabled does nothing.
+            fireEvent.pointerMove(wrap, { clientX: 110, clientY: 120 });
+            expect(document.querySelector(".mn-markup-loupe")).toBeNull();
+
+            fireEvent.click(toggle);
+            expect(toggle.getAttribute("aria-pressed")).toBe("true");
+            fireEvent.pointerMove(wrap, { clientX: 110, clientY: 120 });
+            const loupe = document.querySelector(".mn-markup-loupe") as HTMLCanvasElement;
+            expect(loupe).not.toBeNull();
+            expect(loupe.getAttribute("aria-hidden")).toBe("true");
+            expect(loupe.style.left).toBe("118px");
+            expect(loupe.style.top).toBe("118px");
+            expect(loupe.style.width).toBe("168px");
+            expect(loupe.style.height).toBe("168px");
+            await waitFor(() => expect(drawImage).toHaveBeenCalled());
+            const args = drawImage.mock.calls[drawImage.mock.calls.length - 1];
+            expect(args[0]).toBe(screen.getByTestId("mock-canvas"));
+            expect(args[1]).toBeCloseTo(66.4, 3);
+            expect(args[2]).toBeCloseTo(49.8, 3);
+            expect(args[3]).toBeCloseTo(67.2, 3);
+            expect(args[4]).toBeCloseTo(50.4, 3);
+            expect(args[5]).toBe(0);
+            expect(args[6]).toBe(0);
+            expect(ctx.clip).toHaveBeenCalled();
+            expect(ctx.arc).toHaveBeenCalledWith(84, 84, 84, 0, Math.PI * 2);
+
+            // Near the bottom-right the loupe stays clamped inside the canvas wrap.
+            fireEvent.pointerMove(wrap, { clientX: 600, clientY: 420 });
+            expect(loupe.style.left).toBe("428px");
+            expect(loupe.style.top).toBe("228px");
+
+            // Touch pointers do not show the loupe.
+            fireEvent.pointerMove(wrap, { clientX: 110, clientY: 120, pointerType: "touch" });
+            expect(document.querySelector(".mn-markup-loupe")).toBeNull();
+
+            // Hover again, then leaving hides it.
+            fireEvent.pointerMove(wrap, { clientX: 110, clientY: 120 });
+            expect(document.querySelector(".mn-markup-loupe")).not.toBeNull();
+            fireEvent.pointerLeave(wrap);
+            expect(document.querySelector(".mn-markup-loupe")).toBeNull();
+
+            // Hover again, then turning the magnifier off hides it.
+            fireEvent.pointerMove(wrap, { clientX: 110, clientY: 120 });
+            expect(document.querySelector(".mn-markup-loupe")).not.toBeNull();
+            fireEvent.click(toggle);
+            expect(toggle.getAttribute("aria-pressed")).toBe("false");
+            expect(document.querySelector(".mn-markup-loupe")).toBeNull();
+        } finally {
+            getContext.mockRestore();
+            getRect.mockRestore();
+        }
+    });
+
+    it("hides the loupe while saving and disables the magnifier while an image loads", async () => {
+        const drawImage = vi.fn();
+        const { getContext, getRect } = mockLoupeGeometry(drawImage);
+        try {
+            let resolveAttach: () => void = () => {};
+            const onAttach = vi.fn(() => new Promise<void>(resolve => { resolveAttach = resolve; }));
+            render(<MarkupModal onAttach={onAttach} onClose={vi.fn()} />);
+            const wrap = document.querySelector(".mn-markup-canvas-wrap") as HTMLElement;
+            fireEvent.click(screen.getByRole("button", { name: "Magnifier" }));
+            fireEvent.pointerMove(wrap, { clientX: 110, clientY: 120 });
+            expect(document.querySelector(".mn-markup-loupe")).not.toBeNull();
+
+            fireEvent.click(screen.getByRole("button", { name: "Save drawing" }));
+            expect(await screen.findByRole("button", { name: "Saving…" })).toBeTruthy();
+            expect(document.querySelector(".mn-markup-loupe")).toBeNull();
+            expect(screen.getByRole("button", { name: "Magnifier" })).toHaveProperty("disabled", true);
+            await act(async () => { resolveAttach(); });
+
+            // Loading an existing image disables the magnifier until insert finishes.
+            cleanup();
+            let finishInsert: (value: unknown) => void = () => {};
+            mock.insertImpl = () => new Promise(resolve => { finishInsert = resolve; });
+            const onAttach2 = vi.fn();
+            const onClose2 = vi.fn();
+            render(<MarkupModal onAttach={onAttach2} onClose={onClose2} initialImage={{ blob: new Blob(["x"]), filename: "pic.png" }} />);
+            expect(screen.getByRole("button", { name: "Magnifier" })).toHaveProperty("disabled", true);
+            await act(async () => {
+                finishInsert("image-1");
+                await Promise.resolve();
+            });
+            const toggle = await screen.findByRole("button", { name: "Magnifier" });
+            await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
+            fireEvent.click(toggle);
+            expect(toggle.getAttribute("aria-pressed")).toBe("true");
+        } finally {
+            getContext.mockRestore();
+            getRect.mockRestore();
+        }
     });
 
     it("asks before discarding a dirty drawing and closes immediately when clean", () => {

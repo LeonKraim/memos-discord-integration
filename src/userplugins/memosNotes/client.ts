@@ -16,6 +16,7 @@ import type {
     NoteAttachment,
     NotePositions,
     PublicSettings,
+    RemoteImageData,
     SaveSettingsInput,
     UpdateNoteInput,
     UploadProgress,
@@ -104,6 +105,9 @@ export function createCoreClient(call: NativeCall, pickFolderImpl?: FolderPicker
         finishAttachment: (uploadId: string) => invoke<{ attachment: NoteAttachment }>("finishAttachment", { uploadId }),
         cancelAttachment: (uploadId: string) => invoke<{ ok: true }>("cancelAttachment", { uploadId }),
         getAttachment: (name: string) => invoke<{ attachment: AttachmentData }>("getAttachment", { name }),
+        fetchRemoteImage: (url: string) => invoke<{ image: RemoteImageData }>("fetchRemoteImage", { url }),
+        replaceAttachment: (name: string, uploadId: string) =>
+            invoke<{ attachment: NoteAttachment; note: Note }>("replaceAttachment", { name, uploadId }),
         async pickFolder(title: string, defaultPath?: string): Promise<CoreResult<string | null>> {
             if (!pickFolderImpl) {
                 return { ok: false, error: { code: "unsupported", message: "Folder picker is not available here" } };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MemosApiError, MemosClient, MemosNetworkError } from "../../src/core/memos-client.ts";
+import { MAX_UPLOAD_CHUNK_BYTES } from "../../src/shared/protocol.ts";
 import { FakeMemos, seedToken } from "../helpers/memos-bits.ts";
 
 function setup(): { fake: FakeMemos; token: string; client: MemosClient } {
@@ -114,5 +115,168 @@ describe("MemosClient attachments", () => {
             }) as unknown as Response,
         });
         await expect(brokenBody.getAttachmentFile("att-1")).rejects.toThrow(/interrupted/);
+    });
+
+    it("replaces an attachment in place using chunked upload requests", async () => {
+        const { fake, token, client } = setup();
+        const memo = await client.createMemo({ uid: "memo-replace", content: "with file" });
+        const original = await client.createAttachment({
+            memoUid: memo.uid,
+            filename: "old.png",
+            type: "image/png",
+            content: Buffer.from([1, 2, 3]).toString("base64"),
+        });
+        expect(original.name).toBe("attachments/att-1");
+
+        const bytes = Buffer.alloc(MAX_UPLOAD_CHUNK_BYTES + 1234);
+        for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 7) % 251;
+        const uploadBodies: Array<Record<string, any>> = [];
+        const fetchImpl: typeof fetch = async (input, init) => {
+            if (String(input).startsWith(fake.baseUrl) && String(input).endsWith("/api/attachments:upload")) {
+                uploadBodies.push(JSON.parse(String(init?.body)));
+            }
+            return fake.fetch(input, init);
+        };
+        const chunking = new MemosClient({ baseUrl: fake.baseUrl, token, fetchImpl });
+        const replaced = await chunking.replaceAttachment("att-1", { filename: "edited.png", type: "image/png", bytes });
+
+        expect(replaced).toEqual({ name: "attachments/att-1", filename: "edited.png", type: "image/png", size: bytes.length });
+        expect(uploadBodies).toHaveLength(3);
+        expect(uploadBodies[0]).toEqual({
+            spec: {
+                attachment: { filename: "edited.png", type: "image/png" },
+                totalSize: String(bytes.length),
+                replaceAttachment: "attachments/att-1",
+            },
+        });
+        const uploadId = uploadBodies[1].uploadId;
+        expect(typeof uploadId).toBe("string");
+        expect(uploadBodies[1]).toEqual({
+            uploadId,
+            writeOffset: "0",
+            data: bytes.subarray(0, MAX_UPLOAD_CHUNK_BYTES).toString("base64"),
+            finishWrite: false,
+        });
+        expect(uploadBodies[2]).toEqual({
+            uploadId,
+            writeOffset: String(MAX_UPLOAD_CHUNK_BYTES),
+            data: bytes.subarray(MAX_UPLOAD_CHUNK_BYTES).toString("base64"),
+            finishWrite: true,
+        });
+
+        // The server kept the attachment id but now serves the new bytes.
+        expect(fake.attachments.get("att-1")).toMatchObject({ filename: "edited.png", type: "image/png" });
+        expect(Buffer.from(fake.attachments.get("att-1")!.bytes)).toEqual(bytes);
+        expect(fake.getMemoDirect(memo.uid)!.attachments).toEqual([replaced]);
+        const reqs = fake.requests.filter(r => r.path.includes("/api/attachments:upload"));
+        expect(reqs).toHaveLength(3);
+        expect(reqs.every(r => r.method === "POST" && r.hasAuth)).toBe(true);
+        const downloaded = await chunking.getAttachmentFile("att-1");
+        expect(downloaded.contentType).toBe("image/png");
+        expect(Buffer.from(downloaded.bytes)).toEqual(bytes);
+    });
+
+    it("honours the server maxChunkSize and fills missing metadata from the request", async () => {
+        const fake = new FakeMemos();
+        const token = seedToken(fake);
+        const bodies: Array<Record<string, any>> = [];
+        const fetchImpl: typeof fetch = async (input, init) => {
+            expect(String(input)).toBe(`${fake.baseUrl}/api/attachments:upload`);
+            bodies.push(JSON.parse(String(init?.body)));
+            const response = (body: unknown) => new Response(JSON.stringify(body), {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+            });
+            if (bodies.length === 1) return response({ uploadId: "u1", committedSize: "0", maxChunkSize: 13 });
+            if (bodies.length < 4) return response({ uploadId: "u1", committedSize: "13" });
+            return response({ uploadId: "u1", attachment: { name: "attachments/att-old", filename: "", type: "" } });
+        };
+        const client = new MemosClient({ baseUrl: fake.baseUrl, token, fetchImpl });
+        const bytes = Buffer.from("abcdefghijklmnopqrstuvwxyz0123456789");
+        expect(bytes.length).toBe(36);
+        const att = await client.replaceAttachment("att-old", { filename: "scan.jpg", type: "image/jpeg", bytes });
+
+        expect(att).toEqual({ name: "attachments/att-old", filename: "scan.jpg", type: "image/jpeg", size: 36 });
+        expect(bodies).toHaveLength(4);
+        expect(bodies[0]).toEqual({
+            spec: {
+                attachment: { filename: "scan.jpg", type: "image/jpeg" },
+                totalSize: "36",
+                replaceAttachment: "attachments/att-old",
+            },
+        });
+        expect(bodies[1]).toMatchObject({ uploadId: "u1", writeOffset: "0", finishWrite: false });
+        expect(Buffer.from(bodies[1].data, "base64").toString()).toBe("abcdefghijklm");
+        expect(bodies[2]).toMatchObject({ writeOffset: "13", finishWrite: false });
+        expect(Buffer.from(bodies[2].data, "base64").toString()).toBe("nopqrstuvwxyz");
+        expect(bodies[3]).toMatchObject({ writeOffset: "26", finishWrite: true });
+        expect(Buffer.from(bodies[3].data, "base64").toString()).toBe("0123456789");
+    });
+
+    it("rejects bad replace input, faults and unexpected upload responses", async () => {
+        const { fake, client } = setup();
+        const empty = await client.replaceAttachment("att-1", {
+            filename: "a.png",
+            type: "image/png",
+            bytes: Buffer.alloc(0),
+        }).catch(e => e);
+        expect(empty).toBeInstanceOf(MemosApiError);
+        expect(empty).toMatchObject({ status: 400, apiMessage: "Attachment is empty" });
+        expect(fake.requests).toHaveLength(0);
+
+        const missing = await client.replaceAttachment("missing", {
+            filename: "a.png",
+            type: "image/png",
+            bytes: Buffer.from([1]),
+        }).catch(e => e);
+        expect(missing).toBeInstanceOf(MemosApiError);
+        expect(missing).toMatchObject({ status: 404, apiCode: 5 });
+        expect(MemosClient.isNotFound(missing)).toBe(true);
+
+        fake.fault({ method: "POST", pathIncludes: "/api/attachments:upload", status: 500, body: { code: 2, message: "disk full" } });
+        await expect(client.replaceAttachment("att-1", {
+            filename: "a.png",
+            type: "image/png",
+            bytes: Buffer.from([1]),
+        })).rejects.toMatchObject({ status: 500, apiMessage: "disk full" });
+
+        fake.fault({ method: "POST", pathIncludes: "/api/attachments:upload", status: 200, rawBody: JSON.stringify({ ok: true }) });
+        await expect(client.replaceAttachment("att-1", {
+            filename: "a.png",
+            type: "image/png",
+            bytes: Buffer.from([1]),
+        })).rejects.toMatchObject({ status: 502, apiMessage: "Memos returned an unexpected upload response" });
+
+        fake.fault({ method: "POST", pathIncludes: "/api/attachments:upload", status: 200, rawBody: JSON.stringify({ uploadId: "u1", maxChunkSize: 5 }) });
+        fake.fault({ method: "POST", pathIncludes: "/api/attachments:upload", status: 200, rawBody: JSON.stringify({ uploadId: "u1" }) });
+        await expect(client.replaceAttachment("att-1", {
+            filename: "a.png",
+            type: "image/png",
+            bytes: Buffer.from([1, 2]),
+        })).rejects.toMatchObject({ status: 502, apiMessage: "Memos returned an unexpected attachment response" });
+        expect(fake.faults.every(f => f.remaining === 0)).toBe(true);
+
+        const unauth = new MemosClient({ baseUrl: fake.baseUrl, token: "", fetchImpl: fake.fetch });
+        const authErr = await unauth.replaceAttachment("att-1", {
+            filename: "a.png",
+            type: "image/png",
+            bytes: Buffer.from([1]),
+        }).catch(e => e);
+        expect(MemosClient.isAuthError(authErr)).toBe(true);
+    });
+
+    it("wraps network failures during replace", async () => {
+        const offline = new MemosClient({
+            baseUrl: "http://fake-memos.local",
+            token: "t",
+            fetchImpl: async () => { throw new TypeError("fetch failed"); },
+        });
+        const err = await offline.replaceAttachment("att-1", {
+            filename: "a.png",
+            type: "image/png",
+            bytes: Buffer.from([1]),
+        }).catch(e => e);
+        expect(err).toBeInstanceOf(MemosNetworkError);
+        expect(err.message).toMatch(/Memos is unreachable .*POST \/api\/attachments:upload/);
     });
 });

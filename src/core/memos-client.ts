@@ -15,7 +15,7 @@
  *   POST   /api/attachments                    body = {filename, type, content(base64), memo:"memos/<uid>"} -> 200 attachment
  *   GET    /file/attachments/<uid>             Bearer token -> attachment bytes (401 without auth)
  */
-import type { NoteAttachment } from "../shared/protocol.ts";
+import { MAX_UPLOAD_CHUNK_BYTES, type NoteAttachment } from "../shared/protocol.ts";
 
 export class MemosApiError extends Error {
     readonly status: number;
@@ -352,6 +352,59 @@ export class MemosClient {
             return { ...att, filename: att.filename || input.filename, type: att.type || input.type };
         }
         return att;
+    }
+
+    /**
+     * Replace an existing attachment's bytes in place (Memos 26.11 chunked
+     * `POST /api/attachments:upload` with `replaceAttachment`). Keeps the
+     * attachment's name/memo and returns its updated metadata.
+     */
+    async replaceAttachment(uid: string, input: { filename: string; type: string; bytes: Buffer }): Promise<NoteAttachment> {
+        if (input.bytes.length === 0) throw new MemosApiError(400, undefined, "Attachment is empty");
+        const targetName = `attachments/${uid}`;
+        const path = "/api/attachments:upload";
+        const timeoutMs = Math.max(this.timeoutMs, 60_000);
+        const init = await this.request<Record<string, unknown>>("POST", path, {
+            body: {
+                spec: {
+                    attachment: { filename: input.filename, type: input.type },
+                    totalSize: String(input.bytes.length),
+                    replaceAttachment: targetName,
+                },
+            },
+            timeoutMs,
+        });
+        const uploadId = init && typeof init.uploadId === "string" ? init.uploadId : "";
+        if (!uploadId) throw new MemosApiError(502, undefined, "Memos returned an unexpected upload response");
+        const serverMax = init && typeof init.maxChunkSize === "number" && Number.isFinite(init.maxChunkSize) && init.maxChunkSize > 0
+            ? Math.floor(init.maxChunkSize)
+            : MAX_UPLOAD_CHUNK_BYTES;
+        const chunkSize = Math.max(1, Math.min(serverMax, MAX_UPLOAD_CHUNK_BYTES));
+        let offset = 0;
+        let last: Record<string, unknown> | null = null;
+        while (offset < input.bytes.length) {
+            const end = Math.min(input.bytes.length, offset + chunkSize);
+            last = await this.request<Record<string, unknown>>("POST", path, {
+                body: {
+                    uploadId,
+                    writeOffset: String(offset),
+                    data: input.bytes.subarray(offset, end).toString("base64"),
+                    finishWrite: end === input.bytes.length,
+                },
+                timeoutMs,
+            });
+            offset = end;
+        }
+        const rawAtt = last && typeof last === "object" ? last.attachment : undefined;
+        const att = normalizeAttachment(rawAtt);
+        if (!att || !att.name) throw new MemosApiError(502, undefined, "Memos returned an unexpected attachment response");
+        return {
+            ...att,
+            name: targetName,
+            filename: att.filename || input.filename,
+            type: att.type || input.type,
+            size: att.size || input.bytes.length,
+        };
     }
 
     /** Download an attachment's bytes from Memos (`GET /file/attachments/<uid>`). */

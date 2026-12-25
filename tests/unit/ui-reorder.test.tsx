@@ -7,6 +7,7 @@ import MemosChatView, {
     resetViewDraftForTests,
 } from "../../src/userplugins/memosNotes/ui/MemosChatView.tsx";
 import type { Note } from "../../src/userplugins/memosNotes/types.ts";
+import { NOTE_GAP, rectsOverlap } from "../../src/userplugins/memosNotes/layout.ts";
 import { makeFakeCore, type FakeCoreOptions } from "../helpers/fake-client.ts";
 
 async function loaded(opts: FakeCoreOptions = {}) {
@@ -506,33 +507,153 @@ describe("notes never overlap", () => {
         expect(row(container, "b").style.top).toBe("20px");
     });
 
-    it("always appends a new note to the vertical flow, even when the last note was dragged away", async () => {
+    it("spawns a new note floating below the lowest rendered note instead of overlapping", async () => {
         const { container, core } = await loaded(threeNotes());
-        mockLayout(container, "c", { left: 16, top: 220, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, "b", { left: 16, top: 90, w: 300, h: 60 });
+        mockLayout(container, "c", { left: 16, top: 220, w: 300, h: 60 });
         await drag(container, "c", { x: 100, y: 500 }, { x: 320, y: -200 });
-        expect(row(container, "c").className).toContain("mn-bubble-row-floating");
+        expect(row(container, "c").getAttribute("data-floating")).toBe("true");
+        expect(row(container, "c").style.left).toBe("336px");
+        expect(row(container, "c").style.top).toBe("20px");
 
         fireEvent.change(screen.getByLabelText("New note"), { target: { value: "fourth note" } });
         await act(async () => {
             fireEvent.keyDown(screen.getByLabelText("New note"), { key: "Enter" });
         });
 
-        await waitFor(() => {
-            expect(container.textContent).toContain("fourth note");
-        });
-        // The new note lives in the vertical timeline section (not in the floating layer).
-        const newRow = [...container.querySelectorAll(".mn-section .mn-bubble-row")].find(r => r.textContent?.includes("fourth note"));
+        await waitFor(() => expect(container.textContent).toContain("fourth note"));
+        const newRow = [...container.querySelectorAll(".mn-float-notes .mn-bubble-row")].find(r => r.textContent?.includes("fourth note")) as HTMLElement;
         expect(newRow).toBeTruthy();
-        expect(newRow!.classList.contains("mn-bubble-row-floating")).toBe(false);
-        expect((newRow as HTMLElement).style.left).toBe("");
-        expect((newRow as HTMLElement).style.top).toBe("");
-        // Only the dragged note is floating.
+        expect(newRow.getAttribute("data-floating")).toBe("true");
+        expect(newRow.closest(".mn-float-notes")).not.toBeNull();
+        expect(newRow.closest(".mn-section")).toBeNull();
+        // Lowest rendered note is b (bottom 150): the new note starts just below it.
+        expect(newRow.style.left).toBe("16px");
+        expect(newRow.style.top).toBe("160px");
+        const newId = newRow.getAttribute("data-note-id")!;
+        expect(newId).toBeTruthy();
+
+        const rendered = [
+            { x: 16, y: 20, w: 300, h: 60 },
+            { x: 16, y: 90, w: 300, h: 60 },
+            { x: 336, y: 20, w: 300, h: 60 },
+        ];
+        const spawned = { x: 16, y: 160, w: 300, h: 60 };
+        for (const existing of rendered) {
+            expect(rectsOverlap(spawned, existing, NOTE_GAP)).toBe(false);
+        }
+        expect(spawned.y).toBe(Math.max(...rendered.map(r => r.y + r.h)) + NOTE_GAP);
+
+        // Timeline keeps its flow; only c and the new note float.
+        const sectionIds = [...container.querySelectorAll(".mn-section .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
+        expect(sectionIds).toEqual(["a", "b"]);
+        const floats = [...container.querySelectorAll(".mn-float-notes .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
+        expect(floats).toEqual(["c", newId]);
+        await waitFor(() => expect(core.positions).toEqual({
+            c: { x: 336, y: 20 },
+            [newId]: { x: 16, y: 160 },
+        }));
+        expect(core.callsOf("saveNotePositions").at(-1)).toEqual({
+            positions: { c: { x: 336, y: 20 }, [newId]: { x: 16, y: 160 } },
+        });
+        expect(core.callsOf("createNote")).toHaveLength(1);
+        expect(core.callsOf("updateNote")).toEqual([]);
+    });
+
+    it("spawns below the lowest floating note when it extends past the timeline", async () => {
+        const { container, core } = await loaded({
+            notes: threeNotes().notes,
+            positions: { b: { x: 336, y: 320 } },
+        });
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 1400, clientH: 600 });
+        mockLayout(container, "c", { left: 16, top: 90, w: 300, h: 60 });
+        mockLayout(container, "b", { left: 0, top: 0, w: 300, h: 80 });
+
+        fireEvent.change(screen.getByLabelText("New note"), { target: { value: "after floating" } });
+        await act(async () => {
+            fireEvent.keyDown(screen.getByLabelText("New note"), { key: "Enter" });
+        });
+        await waitFor(() => expect(container.textContent).toContain("after floating"));
+        const newRow = [...container.querySelectorAll(".mn-float-notes .mn-bubble-row")].find(r => r.textContent?.includes("after floating")) as HTMLElement;
+        expect(newRow).toBeTruthy();
+        // b floats at y 320 with height 80 -> bottom 400 -> new note at 410.
+        expect(newRow.style.left).toBe("16px");
+        expect(newRow.style.top).toBe("410px");
+        const newId = newRow.getAttribute("data-note-id")!;
+        await waitFor(() => expect(core.positions).toEqual({
+            b: { x: 336, y: 320 },
+            [newId]: { x: 16, y: 410 },
+        }));
+        const sectionIds = [...container.querySelectorAll(".mn-section .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
+        expect(sectionIds).toEqual(["a", "c"]);
+    });
+
+    it("keeps appending new notes to the vertical flow when nothing is floating", async () => {
+        const { container, core } = await loaded(threeNotes());
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, "b", { left: 16, top: 90, w: 300, h: 60 });
+        mockLayout(container, "c", { left: 16, top: 160, w: 300, h: 60 });
+
+        fireEvent.change(screen.getByLabelText("New note"), { target: { value: "fourth note" } });
+        await act(async () => {
+            fireEvent.keyDown(screen.getByLabelText("New note"), { key: "Enter" });
+        });
+        await waitFor(() => expect(container.textContent).toContain("fourth note"));
+        const newRow = [...container.querySelectorAll(".mn-section .mn-bubble-row")].find(r => r.textContent?.includes("fourth note")) as HTMLElement;
+        expect(newRow).toBeTruthy();
+        expect(newRow.getAttribute("data-floating")).toBe("false");
+        expect(newRow.style.left).toBe("");
+        expect(newRow.style.top).toBe("");
+        const sectionIds = [...container.querySelectorAll(".mn-section .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
+        expect(sectionIds.slice(0, 3)).toEqual(["a", "b", "c"]);
+        expect(sectionIds).toHaveLength(4);
+        expect(container.querySelector(".mn-float-notes")).toBeNull();
+        expect(core.positions).toEqual({});
+        expect(core.callsOf("saveNotePositions")).toEqual([]);
+    });
+
+    it("rolls back the spawn position when creating the note fails and retries cleanly", async () => {
+        const { container, core } = await loaded(threeNotes());
+        core.failNext("createNote", { code: "offline", message: "Not saved" });
+        mockLayout(container, "a", { left: 16, top: 20, w: 300, h: 60 }, { w: 800, scrollH: 900, clientH: 600 });
+        mockLayout(container, "b", { left: 16, top: 90, w: 300, h: 60 });
+        mockLayout(container, "c", { left: 16, top: 220, w: 300, h: 60 });
+        await drag(container, "c", { x: 100, y: 500 }, { x: 320, y: -200 });
+        expect(core.positions).toEqual({ c: { x: 336, y: 20 } });
+        const savesAfterDrag = core.callsOf("saveNotePositions").length;
+
+        fireEvent.change(screen.getByLabelText("New note"), { target: { value: "fifth note" } });
+        await act(async () => {
+            fireEvent.keyDown(screen.getByLabelText("New note"), { key: "Enter" });
+        });
+        await waitFor(() => expect(container.querySelector(".mn-composer-error")?.textContent).toContain("Not saved"));
+        // Nothing persisted or left floating from the failed optimistic note.
+        expect([...container.querySelectorAll(".mn-bubble-row")].some(r => r.textContent?.includes("fifth note"))).toBe(false);
+        expect((screen.getByLabelText("New note") as HTMLTextAreaElement).value).toBe("fifth note");
         const floats = [...container.querySelectorAll(".mn-float-notes .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
         expect(floats).toEqual(["c"]);
-        // Vertical order in the timeline is unchanged: a, b, then the new note.
-        const sectionIds = [...container.querySelectorAll(".mn-section .mn-bubble-row")].map(r => r.getAttribute("data-note-id"));
-        expect(sectionIds.slice(0, 2)).toEqual(["a", "b"]);
-        expect(sectionIds).toHaveLength(3);
+        expect(core.positions).toEqual({ c: { x: 336, y: 20 } });
+        expect(core.callsOf("saveNotePositions")).toHaveLength(savesAfterDrag);
         expect(core.callsOf("createNote")).toHaveLength(1);
+        expect([...core.notes.keys()]).toEqual(["a", "b", "c"]);
+
+        // Retrying spawns again below b and saves the new position.
+        await act(async () => {
+            fireEvent.keyDown(screen.getByLabelText("New note"), { key: "Enter" });
+        });
+        await waitFor(() => expect(core.callsOf("createNote")).toHaveLength(2));
+        const newRow = [...container.querySelectorAll(".mn-float-notes .mn-bubble-row")].find(r => r.textContent?.includes("fifth note")) as HTMLElement;
+        await waitFor(() => expect(newRow).toBeTruthy());
+        expect(newRow.style.left).toBe("16px");
+        expect(newRow.style.top).toBe("160px");
+        const newId = newRow.getAttribute("data-note-id")!;
+        await waitFor(() => expect(core.positions).toEqual({
+            c: { x: 336, y: 20 },
+            [newId]: { x: 16, y: 160 },
+        }));
+        expect(core.callsOf("saveNotePositions").at(-1)).toEqual({
+            positions: { c: { x: 336, y: 20 }, [newId]: { x: 16, y: 160 } },
+        });
     });
 });

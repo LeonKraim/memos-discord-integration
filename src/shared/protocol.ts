@@ -85,6 +85,25 @@ export interface AttachmentData {
     content: string;
 }
 
+/** Bytes of an image downloaded by the core for markup editing (no CORS). */
+export interface RemoteImageData {
+    filename: string;
+    type: string;
+    size: number;
+    content: string;
+}
+
+export interface FetchRemoteImageInput {
+    url: string;
+}
+
+export interface ReplaceAttachmentInput {
+    /** Attachment name (attachments/<uid> or local/<uploadId>) to replace in place. */
+    name: string;
+    /** Finished staged upload holding the replacement bytes. */
+    uploadId: string;
+}
+
 export interface Note {
     id: string;
     content: string;
@@ -208,6 +227,8 @@ export type ResultOf<M extends CoreMethod> =
     : M extends "finishAttachment" ? { attachment: NoteAttachment }
     : M extends "cancelAttachment" ? { ok: true }
     : M extends "getAttachment" ? { attachment: AttachmentData }
+    : M extends "fetchRemoteImage" ? { image: RemoteImageData }
+    : M extends "replaceAttachment" ? { attachment: NoteAttachment; note: Note }
     : never;
 
 export interface ListNotesInput {
@@ -277,13 +298,16 @@ export type CoreMethod =
     | "appendAttachment"
     | "finishAttachment"
     | "cancelAttachment"
-    | "getAttachment";
+    | "getAttachment"
+    | "fetchRemoteImage"
+    | "replaceAttachment";
 
 export const CORE_METHODS: readonly CoreMethod[] = [
     "health", "status", "listNotes", "createNote", "updateNote", "deleteNote",
     "backupNow", "getSettings", "saveSettings", "tailLogs", "retrySync",
     "getNotePositions", "saveNotePositions",
     "beginAttachment", "appendAttachment", "finishAttachment", "cancelAttachment", "getAttachment",
+    "fetchRemoteImage", "replaceAttachment",
 ] as const;
 
 /** Bounds shared by core validation and the UI. */

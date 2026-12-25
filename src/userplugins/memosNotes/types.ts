@@ -20,6 +20,7 @@ export const PLUGIN_CORE_METHODS = [
     "backupNow", "getSettings", "saveSettings", "tailLogs", "retrySync",
     "getNotePositions", "saveNotePositions",
     "beginAttachment", "appendAttachment", "finishAttachment", "cancelAttachment", "getAttachment",
+    "fetchRemoteImage", "replaceAttachment",
 ] as const;
 
 export type PluginCoreMethod = (typeof PLUGIN_CORE_METHODS)[number];
@@ -52,6 +53,13 @@ export interface UploadProgress {
 
 export interface AttachmentData {
     name: string;
+    filename: string;
+    type: string;
+    size: number;
+    content: string;
+}
+
+export interface RemoteImageData {
     filename: string;
     type: string;
     size: number;

@@ -359,3 +359,380 @@ describe("mergeAttachments", () => {
         ]);
     });
 });
+
+describe("integration: fetchRemoteImage", () => {
+    function remoteApp(fetchImpl: typeof fetch): AppHarness {
+        return appFor({ app: { fetchImpl } });
+    }
+
+    it("downloads a linked image through the core with safe fetch options", async () => {
+        const calls: Array<{ url: string; init: RequestInit }> = [];
+        const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+        const h = remoteApp((async (input, init) => {
+            calls.push({ url: String(input), init: init ?? {} });
+            return new Response(png, {
+                status: 200,
+                headers: { "Content-Type": "IMAGE/PNG; charset=binary", "Content-Length": String(png.length) },
+            });
+        }) as typeof fetch);
+
+        const { image } = (await h.app.rpc("fetchRemoteImage", {
+            url: "https://cdn.example.com/photos/sunset?size=large",
+        })) as { image: { filename: string; type: string; size: number; content: string } };
+        expect(image).toEqual({
+            filename: "sunset.png",
+            type: "image/png",
+            size: png.length,
+            content: Buffer.from(png).toString("base64"),
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].url).toBe("https://cdn.example.com/photos/sunset?size=large");
+        expect(calls[0].init.method).toBe("GET");
+        expect(calls[0].init.redirect).toBe("follow");
+        expect(new Headers(calls[0].init.headers).get("accept")).toBe("image/*,*/*;q=0.5");
+        expect(calls[0].init.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it("sniffs image bytes when the content type is missing or generic and strips path tricks", async () => {
+        const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
+        const webp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 1, 2]);
+        const h = remoteApp((async (input) => {
+            const url = String(input);
+            if (url.includes("logo")) return new Response(webp, { status: 200 });
+            return new Response(jpeg, { status: 200, headers: { "Content-Type": "application/octet-stream" } });
+        }) as typeof fetch);
+
+        const sniffed = (await h.app.rpc("fetchRemoteImage", {
+            url: "https://cdn.example.com/dir/evil%2F..%5Cphoto",
+        })) as { image: { filename: string; type: string; size: number; content: string } };
+        expect(sniffed.image).toEqual({
+            filename: "photo.jpg",
+            type: "image/jpeg",
+            size: jpeg.length,
+            content: Buffer.from(jpeg).toString("base64"),
+        });
+
+        const noHeader = (await h.app.rpc("fetchRemoteImage", {
+            url: "https://cdn.example.com/files/logo",
+        })) as { image: { filename: string; type: string; size: number; content: string } };
+        expect(noHeader.image.filename).toBe("logo.webp");
+        expect(noHeader.image.type).toBe("image/webp");
+        expect(noHeader.image.size).toBe(webp.length);
+        expect(noHeader.image.content).toBe(Buffer.from(webp).toString("base64"));
+
+        const keepExt = (await h.app.rpc("fetchRemoteImage", {
+            url: "https://cdn.example.com/files/logo.webp",
+        })) as { image: { filename: string; type: string; size: number } };
+        expect(keepExt.image.filename).toBe("logo.webp");
+        expect(keepExt.image.type).toBe("image/webp");
+    });
+
+    it("validates the image URL before making any request", async () => {
+        let calls = 0;
+        const h = remoteApp((async () => {
+            calls++;
+            return new Response("");
+        }) as typeof fetch);
+        const expectInvalid = async (params: unknown, message: string) => {
+            await expect(h.app.rpc("fetchRemoteImage", params)).rejects.toMatchObject({ code: "invalid_input", message });
+        };
+        await expectInvalid({}, "Image URL is required");
+        await expectInvalid({ url: "   " }, "Image URL is required");
+        await expectInvalid({ url: 123 }, "Image URL is required");
+        await expectInvalid({ url: `https://cdn.example.com/${"a".repeat(4097)}` }, "Image URL is too long");
+        await expectInvalid({ url: "not a url" }, "That link isn't a valid URL");
+        await expectInvalid({ url: "ftp://example.com/photo.png" }, "Image URL must be http or https");
+        await expectInvalid({ url: "file:///C:/secret.png" }, "Image URL must be http or https");
+        await expectInvalid({ url: "https://user:pass@example.com/photo.png" }, "Image URL must not contain credentials");
+        await expectInvalid({ url: "https://user@example.com/photo.png" }, "Image URL must not contain credentials");
+        expect(calls).toBe(0);
+    });
+
+    it("maps remote HTTP and network failures to clear RPC errors", async () => {
+        let mode = "network";
+        const h = remoteApp((async () => {
+            if (mode === "network") throw new TypeError("Failed to fetch");
+            if (mode === "timeout") throw Object.assign(new Error("timed out"), { name: "TimeoutError" });
+            if (mode === "abort") throw Object.assign(new Error("aborted"), { name: "AbortError" });
+            if (mode === "404") return new Response("nope", { status: 404 });
+            if (mode === "500") return new Response("boom", { status: 500 });
+            if (mode === "html") return new Response("<html></html>", { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+            if (mode === "huge-header") {
+                return new Response(new Uint8Array([1]), {
+                    status: 200,
+                    headers: { "Content-Type": "image/png", "Content-Length": String(MAX_ATTACHMENT_BYTES + 1) },
+                });
+            }
+            if (mode === "empty") return new Response(new Uint8Array(0), { status: 200, headers: { "Content-Type": "image/png" } });
+            return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+        }) as typeof fetch);
+        const url = "https://cdn.example.com/pic.png";
+        const expectErr = async (m: string, code: string, message: string) => {
+            mode = m;
+            await expect(h.app.rpc("fetchRemoteImage", { url })).rejects.toMatchObject({ code, message });
+        };
+        await expectErr("network", "internal", "Couldn't load that image from the link");
+        await expectErr("timeout", "internal", "That image link timed out");
+        await expectErr("abort", "internal", "That image link timed out");
+        await expectErr("404", "not_found", "Image not found at that link");
+        await expectErr("500", "internal", "Couldn't load that image (HTTP 500)");
+        await expectErr("html", "invalid_input", "That link isn't an image");
+        await expectErr("huge-header", "invalid_input", "Image is too large (max 10 MB)");
+        await expectErr("empty", "invalid_input", "That link returned an empty file");
+        mode = "not-image-bytes";
+        await expect(h.app.rpc("fetchRemoteImage", { url: "https://cdn.example.com/readme.txt" })).rejects.toMatchObject({
+            code: "invalid_input",
+            message: "That link isn't an image",
+        });
+    });
+
+    it("aborts oversized image streams and reports interrupted bodies", async () => {
+        let cancelled = false;
+        const big = remoteApp((async (input) => {
+            if (!String(input).includes("big.png")) throw new TypeError("offline");
+            return new Response(new ReadableStream<Uint8Array>({
+                start(controller) {
+                    controller.enqueue(new Uint8Array(MAX_ATTACHMENT_BYTES + 1));
+                },
+                cancel() {
+                    cancelled = true;
+                },
+            }), { status: 200, headers: { "Content-Type": "image/png" } });
+        }) as typeof fetch);
+        await expect(big.app.rpc("fetchRemoteImage", { url: "https://cdn.example.com/big.png" })).rejects.toMatchObject({
+            code: "invalid_input",
+            message: "Image is too large (max 10 MB)",
+        });
+        expect(cancelled).toBe(true);
+
+        const cut = remoteApp((async (input) => {
+            if (!String(input).includes("cut.png")) throw new TypeError("offline");
+            return new Response(new ReadableStream<Uint8Array>({
+                start(controller) {
+                    controller.error(new Error("connection reset"));
+                },
+            }), { status: 200, headers: { "Content-Type": "image/png" } });
+        }) as typeof fetch);
+        await expect(cut.app.rpc("fetchRemoteImage", { url: "https://cdn.example.com/cut.png" })).rejects.toMatchObject({
+            code: "internal",
+            message: "Couldn't finish loading that image",
+        });
+
+        // Fallback for responses without a readable body stream.
+        const stubApp = remoteApp((async (input) => {
+            if (!String(input).includes("cut2.png")) throw new TypeError("offline");
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({ "Content-Type": "image/png" }),
+                body: null,
+                arrayBuffer: async () => { throw new Error("socket closed"); },
+            } as unknown as Response;
+        }) as typeof fetch);
+        await expect(stubApp.app.rpc("fetchRemoteImage", { url: "https://cdn.example.com/cut2.png" })).rejects.toMatchObject({
+            code: "internal",
+            message: "Couldn't finish loading that image",
+        });
+    });
+});
+
+describe("integration: replaceAttachment", () => {
+    it("replaces a local staged image attachment in place and consumes the replacement upload", async () => {
+        const { fake, h } = seededApp();
+        fake.setOffline(true);
+        const original = await uploadViaRpc(h, "sketch.jpg", "image/jpeg", new Uint8Array([1, 2, 3]));
+        const created = (await h.app.rpc("createNote", { content: "local pic", attachments: [original.uploadId] })) as { note: Note };
+        expect(created.note.attachments).toEqual([original.attachment]);
+        // Let the kicked background sync settle while Memos is unreachable so
+        // the note stays staged locally, then bring Memos back.
+        await h.app.syncNow();
+        fake.setOffline(false);
+        const localName = `local/${original.uploadId}`;
+        expect(created.note.attachments[0]).toEqual({ name: localName, filename: "sketch.jpg", type: "image/jpeg", size: 3 });
+
+        const replacementBytes = new Uint8Array([137, 80, 78, 71]);
+        const replacement = await uploadViaRpc(h, "redraw.png", "image/png", replacementBytes);
+        const res = (await h.app.rpc("replaceAttachment", {
+            name: localName,
+            uploadId: replacement.uploadId,
+        })) as { attachment: NoteAttachment; note: Note };
+        expect(res.attachment).toEqual({ name: localName, filename: "redraw.png", type: "image/png", size: 4 });
+        expect(res.note.content).toBe("local pic");
+        expect(res.note.attachments).toEqual([res.attachment]);
+
+        // The staged replacement is consumed, while the original local
+        // attachment now holds the new bytes under the same name/upload id.
+        expect(existsSync(join(h.paths.uploadsDir, `${replacement.uploadId}.bin`))).toBe(false);
+        await expect(h.app.rpc("finishAttachment", { uploadId: replacement.uploadId })).rejects.toMatchObject({ code: "not_found" });
+        const stored = (await h.app.rpc("getAttachment", { name: localName })) as { attachment: AttachmentData };
+        expect(stored.attachment).toMatchObject({ name: localName, filename: "redraw.png", type: "image/png", size: 4 });
+        expect(base64ToBytes(stored.attachment.content)).toEqual(replacementBytes);
+        const notes = ((await h.app.rpc("listNotes", {})) as { notes: Note[] }).notes;
+        expect(notes.find(n => n.id === created.note.id)!.attachments).toEqual([res.attachment]);
+
+        // A later sync pushes the edited bytes to Memos.
+        await h.app.syncNow();
+        const pushed = fake.attachmentsFor(created.note.id);
+        expect(pushed).toHaveLength(1);
+        expect(pushed[0]).toMatchObject({ filename: "redraw.png", type: "image/png" });
+        expect(Buffer.from(pushed[0].bytes)).toEqual(Buffer.from(replacementBytes));
+        const synced = ((await h.app.rpc("listNotes", {})) as { notes: Note[] }).notes.find(n => n.id === created.note.id)!;
+        expect(synced.syncState).toBe("synced");
+        expect(synced.attachments[0]).toMatchObject({ filename: "redraw.png", type: "image/png", size: 4 });
+    });
+
+    it("replaces a server image attachment in place and keeps it after resync", async () => {
+        const { fake, h } = seededApp();
+        const created = (await h.app.rpc("createNote", { content: "server pic" })) as { note: Note };
+        await h.app.syncNow();
+        const file = fake.addAttachmentDirect(created.note.id, {
+            filename: "original.png",
+            type: "image/png",
+            bytes: Buffer.from([1, 2, 3]),
+        })!;
+        await h.app.syncNow();
+        const name = `attachments/${file.uid}`;
+        let note = ((await h.app.rpc("listNotes", {})) as { notes: Note[] }).notes.find(n => n.id === created.note.id)!;
+        expect(note.attachments).toEqual([{ name, filename: "original.png", type: "image/png", size: 3 }]);
+
+        const bytes = new Uint8Array([137, 80, 78, 71, 9]);
+        const replacement = await uploadViaRpc(h, "edited.png", "image/png", bytes);
+        const res = (await h.app.rpc("replaceAttachment", {
+            name,
+            uploadId: replacement.uploadId,
+        })) as { attachment: NoteAttachment; note: Note };
+        expect(res.attachment).toEqual({ name, filename: "edited.png", type: "image/png", size: 5 });
+        expect(res.note.attachments).toEqual([res.attachment]);
+        expect(fake.attachments.get(file.uid)).toMatchObject({ filename: "edited.png", type: "image/png" });
+        expect(Buffer.from(fake.attachments.get(file.uid)!.bytes)).toEqual(Buffer.from(bytes));
+        expect(fake.getMemoDirect(created.note.id)!.attachments).toEqual([res.attachment]);
+        expect(existsSync(join(h.paths.uploadsDir, `${replacement.uploadId}.bin`))).toBe(false);
+        await expect(h.app.rpc("finishAttachment", { uploadId: replacement.uploadId })).rejects.toMatchObject({ code: "not_found" });
+
+        const got = (await h.app.rpc("getAttachment", { name })) as { attachment: AttachmentData };
+        expect(got.attachment).toMatchObject({ name, filename: "edited.png", type: "image/png", size: 5 });
+        expect(base64ToBytes(got.attachment.content)).toEqual(bytes);
+
+        // A later sync does not revert the edited metadata or duplicate the file.
+        await h.app.syncNow();
+        note = ((await h.app.rpc("listNotes", {})) as { notes: Note[] }).notes.find(n => n.id === created.note.id)!;
+        expect(note.attachments).toEqual([res.attachment]);
+        expect(note.syncState).toBe("synced");
+        expect(fake.attachmentsFor(created.note.id)).toHaveLength(1);
+        expect(Buffer.from(fake.attachmentsFor(created.note.id)[0].bytes)).toEqual(Buffer.from(bytes));
+    });
+
+    it("rejects invalid replacement requests and cleans up the staged upload", async () => {
+        const { h } = seededApp();
+        await expect(h.app.rpc("replaceAttachment", { uploadId: "up-1" })).rejects.toMatchObject({
+            code: "invalid_input",
+            message: "Invalid attachment name",
+        });
+        await expect(h.app.rpc("replaceAttachment", { name: "", uploadId: "up-1" })).rejects.toMatchObject({
+            code: "invalid_input",
+            message: "Invalid attachment name",
+        });
+        await expect(h.app.rpc("replaceAttachment", { name: "attachments/att-1", uploadId: "../evil" })).rejects.toMatchObject({
+            code: "invalid_input",
+            message: "Invalid upload id",
+        });
+        await expect(h.app.rpc("replaceAttachment", { name: "attachments/att-1", uploadId: "missing-upload" })).rejects.toMatchObject({
+            code: "not_found",
+            message: "Upload not found",
+        });
+
+        const empty = await uploadViaRpc(h, "empty.png", "image/png", new Uint8Array(0));
+        await expect(h.app.rpc("replaceAttachment", { name: "attachments/att-1", uploadId: empty.uploadId })).rejects.toMatchObject({
+            code: "invalid_input",
+            message: "Attachment is empty",
+        });
+        expect(existsSync(join(h.paths.uploadsDir, `${empty.uploadId}.bin`))).toBe(false);
+        await expect(h.app.rpc("finishAttachment", { uploadId: empty.uploadId })).rejects.toMatchObject({ code: "not_found" });
+
+        const text = await uploadViaRpc(h, "notes.txt", "text/plain", new Uint8Array([1, 2, 3]));
+        await expect(h.app.rpc("replaceAttachment", { name: "attachments/att-1", uploadId: text.uploadId })).rejects.toMatchObject({
+            code: "invalid_input",
+            message: "Only images can be replaced in place",
+        });
+        expect(existsSync(join(h.paths.uploadsDir, `${text.uploadId}.bin`))).toBe(false);
+        await expect(h.app.rpc("finishAttachment", { uploadId: text.uploadId })).rejects.toMatchObject({ code: "not_found" });
+
+        const orphan = await uploadViaRpc(h, "orphan.png", "image/png", new Uint8Array([1, 2, 3]));
+        await expect(h.app.rpc("replaceAttachment", { name: "attachments/att-missing", uploadId: orphan.uploadId })).rejects.toMatchObject({
+            code: "not_found",
+            message: "Attachment not found",
+        });
+        expect(existsSync(join(h.paths.uploadsDir, `${orphan.uploadId}.bin`))).toBe(false);
+        await expect(h.app.rpc("finishAttachment", { uploadId: orphan.uploadId })).rejects.toMatchObject({ code: "not_found" });
+    });
+
+    it("does not discard a staged upload that is still attached to a note", async () => {
+        const { fake, h } = seededApp();
+        fake.setOffline(true);
+        const original = await uploadViaRpc(h, "original.png", "image/png", new Uint8Array([1, 2, 3]));
+        const created = (await h.app.rpc("createNote", { content: "local", attachments: [original.uploadId] })) as { note: Note };
+        await h.app.syncNow();
+        fake.setOffline(false);
+        const name = `local/${original.uploadId}`;
+
+        await expect(h.app.rpc("replaceAttachment", { name, uploadId: original.uploadId })).rejects.toMatchObject({
+            code: "invalid_input",
+            message: "Replacement upload must be new",
+        });
+        const got = (await h.app.rpc("getAttachment", { name })) as { attachment: AttachmentData };
+        expect(base64ToBytes(got.attachment.content)).toEqual(new Uint8Array([1, 2, 3]));
+        expect(got.attachment.filename).toBe("original.png");
+        expect(existsSync(join(h.paths.uploadsDir, `${original.uploadId}.bin`))).toBe(true);
+        const note = ((await h.app.rpc("listNotes", {})) as { notes: Note[] }).notes.find(n => n.id === created.note.id)!;
+        expect(note.attachments).toEqual([{ name, filename: "original.png", type: "image/png", size: 3 }]);
+    });
+
+    it("surfaces Memos failures when replacing a server attachment and cleans up the upload", async () => {
+        const { fake, h } = seededApp();
+        const created = (await h.app.rpc("createNote", { content: "server pic" })) as { note: Note };
+        await h.app.syncNow();
+        const file = fake.addAttachmentDirect(created.note.id, {
+            filename: "original.png",
+            type: "image/png",
+            bytes: Buffer.from([1, 2, 3]),
+        })!;
+        await h.app.syncNow();
+        const name = `attachments/${file.uid}`;
+        const originalAttachments = [{ name, filename: "original.png", type: "image/png", size: 3 }];
+
+        const diskFull = await uploadViaRpc(h, "edit.png", "image/png", new Uint8Array([4, 5]));
+        fake.fault({ method: "POST", pathIncludes: "/api/attachments:upload", status: 500, body: { code: 2, message: "disk full on memos" } });
+        await expect(h.app.rpc("replaceAttachment", { name, uploadId: diskFull.uploadId })).rejects.toMatchObject({
+            code: "memos_unavailable",
+        });
+        expect(existsSync(join(h.paths.uploadsDir, `${diskFull.uploadId}.bin`))).toBe(false);
+
+        const offline = await uploadViaRpc(h, "edit.png", "image/png", new Uint8Array([4, 5]));
+        fake.fault({ method: "POST", pathIncludes: "/api/attachments:upload", network: true });
+        await expect(h.app.rpc("replaceAttachment", { name, uploadId: offline.uploadId })).rejects.toMatchObject({
+            code: "memos_unavailable",
+        });
+        expect(existsSync(join(h.paths.uploadsDir, `${offline.uploadId}.bin`))).toBe(false);
+
+        const gone = await uploadViaRpc(h, "edit.png", "image/png", new Uint8Array([4, 5]));
+        fake.fault({ method: "POST", pathIncludes: "/api/attachments:upload", status: 404, body: { code: 5, message: "attachment not found" } });
+        await expect(h.app.rpc("replaceAttachment", { name, uploadId: gone.uploadId })).rejects.toMatchObject({
+            code: "not_found",
+            message: "Attachment not found",
+        });
+        expect(existsSync(join(h.paths.uploadsDir, `${gone.uploadId}.bin`))).toBe(false);
+
+        // Nothing changed on the server or in the local note after the failures.
+        expect(Buffer.from(fake.attachments.get(file.uid)!.bytes)).toEqual(Buffer.from([1, 2, 3]));
+        expect(fake.getMemoDirect(created.note.id)!.attachments).toEqual(originalAttachments);
+        const unchanged = ((await h.app.rpc("listNotes", {})) as { notes: Note[] }).notes.find(n => n.id === created.note.id)!;
+        expect(unchanged.attachments).toEqual(originalAttachments);
+
+        // A clean retry succeeds.
+        const retry = await uploadViaRpc(h, "edit.png", "image/png", new Uint8Array([4, 5]));
+        const res = (await h.app.rpc("replaceAttachment", { name, uploadId: retry.uploadId })) as { attachment: NoteAttachment; note: Note };
+        expect(res.attachment).toEqual({ name, filename: "edit.png", type: "image/png", size: 2 });
+        expect(Buffer.from(fake.attachments.get(file.uid)!.bytes)).toEqual(Buffer.from([4, 5]));
+        expect(existsSync(join(h.paths.uploadsDir, `${retry.uploadId}.bin`))).toBe(false);
+    });
+});

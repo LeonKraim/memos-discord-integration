@@ -201,6 +201,42 @@ export class UploadStore {
         });
     }
 
+    /**
+     * Replace a finished upload's bytes and metadata in place, keeping its
+     * upload id (and therefore its local/<uploadId> attachment name).
+     */
+    async overwrite(uploadId: string, input: { filename: string; type: string; bytes: Buffer }): Promise<NoteAttachment> {
+        return this.withLock(uploadId, async () => {
+            const meta = await this.readMeta(uploadId);
+            if (!meta) throw notFound("Attachment not found");
+            if (!meta.finished) throw invalidInput("Attachment isn't uploaded yet");
+            if (input.bytes.length > MAX_ATTACHMENT_BYTES) throw invalidInput("File is too large (max 10 MB)");
+            const tmp = this.binPath(uploadId) + ".tmp";
+            try {
+                await writeFile(tmp, input.bytes);
+                await rename(tmp, this.binPath(uploadId));
+            } catch (e) {
+                await rm(tmp, { force: true }).catch(() => {});
+                throw e;
+            }
+            const next: UploadMeta = {
+                ...meta,
+                filename: input.filename,
+                type: input.type,
+                size: input.bytes.length,
+                received: input.bytes.length,
+                finished: true,
+            };
+            await this.writeMeta(next);
+            return {
+                name: localAttachmentName(uploadId),
+                filename: next.filename,
+                type: next.type,
+                size: next.size,
+            };
+        });
+    }
+
     async read(uploadId: string): Promise<{ attachment: NoteAttachment; bytes: Buffer } | null> {
         const meta = await this.readMeta(uploadId);
         if (!meta || !meta.finished) return null;

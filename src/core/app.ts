@@ -26,6 +26,7 @@ import {
     isLocalAttachmentName,
     isUid,
     randomUid,
+    sanitizeAttachmentFilename,
     type AttachmentData,
     type BackupResult,
     type BackupStatus,
@@ -36,6 +37,7 @@ import {
     type Note,
     type NoteAttachment,
     type PublicSettings,
+    type RemoteImageData,
     type UploadProgress,
 } from "../shared/protocol.ts";
 import { extractTags } from "../shared/tags.ts";
@@ -53,9 +55,78 @@ import { checkMemosVersion, MemosClient, MemosApiError, MemosNetworkError, type 
 import { MemosSupervisor, type ProbeResult, type SupervisorOptions } from "./memos-supervisor.ts";
 import { NotesSync, type SyncReport } from "./notes-service.ts";
 import type { AppPaths } from "./paths.ts";
-import { rowToNote, StateDb } from "./state-db.ts";
+import { rowToNote, StateDb, type NoteRow } from "./state-db.ts";
 import { loadOrCreateToken } from "./token.ts";
 import { UploadStore } from "./uploads.ts";
+
+const REMOTE_IMAGE_MAX_URL = 4096;
+const REMOTE_IMAGE_TIMEOUT_MS = 15_000;
+
+/** Sniff common raster image formats from their magic bytes. */
+function sniffImageType(bytes: Uint8Array): string {
+    const b = bytes;
+    if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) {
+        return "image/png";
+    }
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+    if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return "image/gif";
+    if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) {
+        return "image/webp";
+    }
+    if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d) return "image/bmp";
+    if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70 && ((b[8] === 0x61 && b[9] === 0x76 && b[10] === 0x69 && b[11] === 0x66) || (b[8] === 0x61 && b[9] === 0x76 && b[10] === 0x69 && b[11] === 0x73))) {
+        return "image/avif";
+    }
+    return "";
+}
+
+function extensionForImageType(type: string): string {
+    switch (type.toLowerCase()) {
+        case "image/png": return "png";
+        case "image/jpeg":
+        case "image/jpg": return "jpg";
+        case "image/gif": return "gif";
+        case "image/webp": return "webp";
+        case "image/avif": return "avif";
+        case "image/bmp": return "bmp";
+        case "image/svg+xml": return "svg";
+        default: return "img";
+    }
+}
+
+async function readImageBody(res: Response, maxBytes: number): Promise<Buffer> {
+    const body = res.body as ReadableStream<Uint8Array> | null | undefined;
+    if (body && typeof (body as ReadableStream<Uint8Array>).getReader === "function") {
+        const reader = body.getReader();
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value || value.byteLength === 0) continue;
+                total += value.byteLength;
+                if (total > maxBytes) {
+                    try { await reader.cancel(); } catch { /* ignore */ }
+                    throw invalidInput("Image is too large (max 10 MB)");
+                }
+                chunks.push(value);
+            }
+        } catch (e) {
+            if (e instanceof UserError) throw e;
+            throw new UserError("internal", "Couldn't finish loading that image");
+        }
+        return Buffer.concat(chunks.map(c => Buffer.from(c)));
+    }
+    let buf: ArrayBuffer;
+    try {
+        buf = await res.arrayBuffer();
+    } catch {
+        throw new UserError("internal", "Couldn't finish loading that image");
+    }
+    if (buf.byteLength > maxBytes) throw invalidInput("Image is too large (max 10 MB)");
+    return Buffer.from(new Uint8Array(buf));
+}
 
 export interface CoreAppOptions {
     fetchImpl?: typeof fetch;
@@ -491,6 +562,167 @@ export class CoreApp {
         return { ok: true };
     }
 
+    private async fetchRemoteImage(params: unknown): Promise<{ image: RemoteImageData }> {
+        const p = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+        if (typeof p.url !== "string" || !p.url.trim()) throw invalidInput("Image URL is required");
+        const rawUrl = p.url.trim();
+        if (rawUrl.length > REMOTE_IMAGE_MAX_URL) throw invalidInput("Image URL is too long");
+        let url: URL;
+        try {
+            url = new URL(rawUrl);
+        } catch {
+            throw invalidInput("That link isn't a valid URL");
+        }
+        if (url.protocol !== "http:" && url.protocol !== "https:") {
+            throw invalidInput("Image URL must be http or https");
+        }
+        if (url.username || url.password) throw invalidInput("Image URL must not contain credentials");
+
+        let rawFilename = "image";
+        const segments = url.pathname.split("/").filter(Boolean);
+        if (segments.length > 0) {
+            const last = segments[segments.length - 1];
+            try {
+                rawFilename = decodeURIComponent(last) || "image";
+            } catch {
+                rawFilename = last || "image";
+            }
+        }
+        let filename = sanitizeAttachmentFilename(rawFilename);
+
+        const doFetch = this.opts.fetchImpl ?? fetch;
+        let res: Response;
+        try {
+            res = await doFetch(url.href, {
+                method: "GET",
+                redirect: "follow",
+                headers: { Accept: "image/*,*/*;q=0.5" },
+                signal: AbortSignal.timeout(REMOTE_IMAGE_TIMEOUT_MS),
+            });
+        } catch (e) {
+            const name = (e as { name?: string } | null)?.name;
+            if (name === "TimeoutError" || name === "AbortError") {
+                throw new UserError("internal", "That image link timed out");
+            }
+            throw new UserError("internal", "Couldn't load that image from the link");
+        }
+        if (!res.ok) {
+            if (res.status === 404) throw notFound("Image not found at that link");
+            throw new UserError("internal", `Couldn't load that image (HTTP ${res.status})`);
+        }
+        const headerRaw = String(res.headers?.get?.("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        const headerMime = /^image\/[a-z0-9][a-z0-9.+-]*$/.test(headerRaw) ? headerRaw : "";
+        if (headerRaw && !headerMime && headerRaw !== "application/octet-stream" && headerRaw !== "binary/octet-stream") {
+            throw invalidInput("That link isn't an image");
+        }
+        const declared = Number(res.headers?.get?.("content-length") ?? NaN);
+        if (Number.isFinite(declared) && declared > MAX_ATTACHMENT_BYTES) {
+            throw invalidInput("Image is too large (max 10 MB)");
+        }
+        const bytes = await readImageBody(res, MAX_ATTACHMENT_BYTES);
+        if (bytes.length === 0) throw invalidInput("That link returned an empty file");
+        const sniffed = sniffImageType(bytes);
+        let type = headerMime || sniffed || guessMimeType(filename);
+        if (!type) type = guessMimeType(filename, "");
+        if (!type.toLowerCase().startsWith("image/")) throw invalidInput("That link isn't an image");
+        type = type.toLowerCase();
+        if (!/\.[a-z0-9]{2,5}$/i.test(filename)) {
+            filename = `${filename}.${extensionForImageType(type)}`;
+        }
+        filename = sanitizeAttachmentFilename(filename);
+        return {
+            image: {
+                filename,
+                type,
+                size: bytes.length,
+                content: bytes.toString("base64"),
+            },
+        };
+    }
+
+    private async replaceAttachment(params: unknown): Promise<{ attachment: NoteAttachment; note: Note }> {
+        const p = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
+        if (typeof p.name !== "string" || !p.name) throw invalidInput("Invalid attachment name");
+        const name = p.name;
+        const checkedId = checkUploadId(p.uploadId);
+        if (!checkedId.ok || !checkedId.value) throw invalidInput(checkedId.error ?? "Invalid upload id");
+        const sourceUploadId = checkedId.value;
+        // Never discard bytes that already back a note's local attachment,
+        // even when the replacement attempt is rejected.
+        const sourceClaimed = this.db.listNoteRows(false)
+            .some(row => row.attachments.some(a => a.name === `${LOCAL_ATTACHMENT_PREFIX}${sourceUploadId}`));
+
+        try {
+            const stored = await this.uploads.read(sourceUploadId);
+            if (!stored) throw notFound("Upload not found");
+            if (stored.bytes.length === 0) throw invalidInput("Attachment is empty");
+            const sourceFilename = stored.attachment.filename;
+            const sourceType = (stored.attachment.type || guessMimeType(sourceFilename, "")).toLowerCase();
+            if (!sourceType.startsWith("image/")) throw invalidInput("Only images can be replaced in place");
+
+            let row: NoteRow | null = null;
+            for (const candidate of this.db.listNoteRows(false)) {
+                if (candidate.attachments.some(a => a.name === name)) {
+                    row = candidate;
+                    break;
+                }
+            }
+            if (!row) throw notFound("Attachment not found");
+
+            let updatedAtt: NoteAttachment;
+            if (isLocalAttachmentName(name)) {
+                const targetUploadId = name.slice(LOCAL_ATTACHMENT_PREFIX.length);
+                if (!isUid(targetUploadId)) throw invalidInput("Invalid attachment name");
+                if (targetUploadId === sourceUploadId) throw invalidInput("Replacement upload must be new");
+                updatedAtt = await this.uploads.overwrite(targetUploadId, {
+                    filename: sourceFilename,
+                    type: sourceType,
+                    bytes: stored.bytes,
+                });
+            } else if (name.startsWith(SERVER_ATTACHMENT_PREFIX)) {
+                const uid = name.slice(SERVER_ATTACHMENT_PREFIX.length);
+                if (!isUid(uid)) throw invalidInput("Invalid attachment name");
+                try {
+                    await this.ensureReady();
+                } catch (e) {
+                    throw new UserError("memos_unavailable", errorMessage(e));
+                }
+                const client = this.makeClient();
+                let replaced: NoteAttachment;
+                try {
+                    replaced = await client.replaceAttachment(uid, {
+                        filename: sourceFilename,
+                        type: sourceType,
+                        bytes: stored.bytes,
+                    });
+                } catch (e) {
+                    if (MemosClient.isNotFound(e)) throw notFound("Attachment not found");
+                    if (e instanceof MemosApiError || e instanceof MemosNetworkError) {
+                        throw new UserError("memos_unavailable", errorMessage(e));
+                    }
+                    throw e;
+                }
+                updatedAtt = {
+                    name,
+                    filename: replaced.filename || sourceFilename,
+                    type: replaced.type || sourceType,
+                    size: replaced.size || stored.bytes.length,
+                };
+            } else {
+                throw invalidInput("Invalid attachment name");
+            }
+
+            const nextRow: NoteRow = {
+                ...row,
+                attachments: row.attachments.map(a => (a.name === name ? { ...updatedAtt, name } : a)),
+            };
+            this.db.putNote(nextRow);
+            return { attachment: { ...updatedAtt, name }, note: rowToNote(nextRow) };
+        } finally {
+            if (!sourceClaimed) await this.uploads.cancel(sourceUploadId).catch(() => {});
+        }
+    }
+
     private async getAttachment(params: unknown): Promise<{ attachment: AttachmentData }> {
         const p = (params && typeof params === "object" ? params : {}) as Record<string, unknown>;
         if (typeof p.name !== "string" || !p.name) throw invalidInput("Invalid attachment name");
@@ -744,6 +976,10 @@ export class CoreApp {
                 return this.cancelAttachment(params);
             case "getAttachment":
                 return this.getAttachment(params);
+            case "fetchRemoteImage":
+                return this.fetchRemoteImage(params);
+            case "replaceAttachment":
+                return this.replaceAttachment(params);
         }
     }
 

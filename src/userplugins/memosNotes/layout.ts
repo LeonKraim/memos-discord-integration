@@ -13,6 +13,26 @@ export interface LayoutRect {
 /** Breathing room kept between two notes so they never touch or overlap. */
 export const NOTE_GAP = 10;
 
+/**
+ * Spawn point for a newly typed note when the conversation has floating
+ * notes: directly below the lowest rendered note (with the standard gap),
+ * aligned with the left conversation padding. That is the highest point
+ * that clears every existing message, so the new bubble neither overlaps
+ * anything nor lands far below the conversation.
+ */
+export function nextSpawnPosition(rows: LayoutRect[], left = 16, gap = NOTE_GAP): { x: number; y: number } {
+    let lowestBottom: number | null = null;
+    for (const row of rows) {
+        if (!Number.isFinite(row.y) || !Number.isFinite(row.h)) continue;
+        const bottom = row.y + Math.max(0, row.h);
+        if (lowestBottom === null || bottom > lowestBottom) lowestBottom = bottom;
+    }
+    return {
+        x: Math.round(left),
+        y: lowestBottom === null ? Math.max(0, Math.ceil(gap)) : Math.ceil(lowestBottom + gap),
+    };
+}
+
 export function rectsOverlap(a: LayoutRect, b: LayoutRect, gap = 0): boolean {
     if (a.w <= 0 || a.h <= 0 || b.w <= 0 || b.h <= 0) return false;
     return (

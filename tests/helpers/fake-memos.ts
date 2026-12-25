@@ -81,6 +81,14 @@ export class FakeMemos {
     sessions = new Map<string, string>();
     memos = new Map<string, FakeMemo>();
     attachments = new Map<string, FakeAttachmentFile>();
+    /** Chunked uploads created by POST /api/attachments:upload (replace flow). */
+    private pendingUploads = new Map<string, {
+        replaceUid: string;
+        memoUid: string;
+        filename: string;
+        type: string;
+        bytes: Buffer;
+    }>();
     requests: Array<{ method: string; path: string; hasAuth: boolean }> = [];
     faults: FaultRule[] = [];
     tagParser: (content: string) => string[];
@@ -334,6 +342,74 @@ export class FakeMemos {
                     externalLink: "",
                     size: String(bytes.length),
                     createTime,
+                });
+            }
+
+            if (method === "POST" && url.pathname === "/api/attachments:upload") {
+                const owner = this.authOwner(init);
+                if (!owner) return json(401, { code: 16, message: "unauthenticated" });
+                const uploadId = typeof body.uploadId === "string" ? body.uploadId : "";
+                if (!uploadId) {
+                    const spec = (body.spec ?? {}) as Record<string, unknown>;
+                    const attachment = (spec.attachment ?? {}) as Record<string, unknown>;
+                    const replaceRef = typeof spec.replaceAttachment === "string" ? spec.replaceAttachment : "";
+                    const replaceUid = replaceRef.startsWith("attachments/") ? replaceRef.slice("attachments/".length) : "";
+                    const target = replaceUid ? this.attachments.get(replaceUid) : undefined;
+                    const memo = target ? this.memos.get(target.memoUid) : undefined;
+                    if (!target || !memo) return json(404, { code: 5, message: "attachment not found" });
+                    if (memo.creator !== `users/${owner}`) return json(403, { code: 7, message: "permission denied" });
+                    const filename = typeof attachment.filename === "string" ? attachment.filename : "";
+                    const type = typeof attachment.type === "string" ? attachment.type : "";
+                    if (!filename.trim()) return json(400, { code: 3, message: "filename is required" });
+                    const nextId = `upload-${++this.counter}`;
+                    this.pendingUploads.set(nextId, {
+                        replaceUid,
+                        memoUid: target.memoUid,
+                        filename,
+                        type,
+                        bytes: Buffer.alloc(0),
+                    });
+                    return json(200, {
+                        uploadId: nextId,
+                        committedSize: "0",
+                        maxChunkSize: 2 * 1024 * 1024,
+                    });
+                }
+                const pending = this.pendingUploads.get(uploadId);
+                if (!pending) return json(404, { code: 5, message: "upload not found" });
+                const writeOffset = Number(body.writeOffset ?? 0);
+                if (!Number.isInteger(writeOffset) || writeOffset !== pending.bytes.length) {
+                    return json(400, { code: 3, message: "invalid writeOffset" });
+                }
+                if (typeof body.data !== "string") return json(400, { code: 3, message: "data is required" });
+                const chunk = Buffer.from(body.data, "base64");
+                pending.bytes = Buffer.concat([pending.bytes, chunk]);
+                if (body.finishWrite !== true) {
+                    return json(200, { uploadId, committedSize: String(pending.bytes.length) });
+                }
+                const target = this.attachments.get(pending.replaceUid);
+                const memo = target ? this.memos.get(target.memoUid) : undefined;
+                if (!target || !memo) return json(404, { code: 5, message: "attachment not found" });
+                target.filename = pending.filename;
+                target.type = pending.type || "application/octet-stream";
+                target.bytes = new Uint8Array(pending.bytes);
+                const attName = `attachments/${pending.replaceUid}`;
+                memo.attachments = memo.attachments.map(a => (
+                    a.name === attName
+                        ? { ...a, filename: target.filename, type: target.type, size: target.bytes.length }
+                        : a
+                ));
+                memo.updateTime = this.tick();
+                this.pendingUploads.delete(uploadId);
+                return json(200, {
+                    uploadId,
+                    attachment: {
+                        name: attName,
+                        filename: target.filename,
+                        type: target.type,
+                        size: String(target.bytes.length),
+                        createTime: memo.createTime,
+                    },
                 });
             }
 

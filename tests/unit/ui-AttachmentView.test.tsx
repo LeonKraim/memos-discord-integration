@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CoreClient } from "../../src/userplugins/memosNotes/client";
 import type { NoteAttachment } from "../../src/userplugins/memosNotes/types";
-import AttachmentList, { MediaLightbox, clearAttachmentCacheForTests } from "../../src/userplugins/memosNotes/ui/AttachmentView";
+import AttachmentList, { MediaLightbox, clearAttachmentCacheForTests, invalidateAttachmentMedia } from "../../src/userplugins/memosNotes/ui/AttachmentView";
 import { makeFakeCore } from "../helpers/fake-client";
 
 beforeEach(() => {
@@ -126,6 +126,76 @@ describe("AttachmentList rendering", () => {
     it("renders nothing for an empty attachment list", () => {
         const { container } = render(<AttachmentList attachments={[]} />);
         expect(container.firstChild).toBeNull();
+    });
+
+    it("refetches only the replaced attachment after in-place invalidation", async () => {
+        const core = makeFakeCore();
+        core.addServerAttachment("inv", "inv.png", "image/png", new Uint8Array([1, 2, 3]));
+        const { container } = render(<AttachmentList attachments={[att("attachments/inv", "inv.png", "image/png", 3)]} client={core.client} />);
+        const img = await waitFor(() => {
+            const el = container.querySelector<HTMLImageElement>(".mn-att-img");
+            expect(el).not.toBeNull();
+            return el!;
+        });
+        const before = img.src;
+        expect(core.callsOf("getAttachment").length).toBe(1);
+
+        // An unrelated attachment being replaced does not refetch this one.
+        act(() => invalidateAttachmentMedia("attachments/other"));
+        expect(core.callsOf("getAttachment").length).toBe(1);
+        expect(img.src).toBe(before);
+
+        const rec = core.serverAttachments.get("inv")!;
+        rec.bytes = new Uint8Array([9, 8, 7]);
+        act(() => invalidateAttachmentMedia("attachments/inv"));
+        await waitFor(() => expect(core.callsOf("getAttachment").length).toBe(2));
+        await waitFor(() => expect(container.querySelector<HTMLImageElement>(".mn-att-img")!.src).not.toBe(before));
+        const after = container.querySelector<HTMLImageElement>(".mn-att-img")!.src;
+        expect(after.length).toBeGreaterThan(0);
+    });
+
+    it("drops the cache on invalidation and clears every preview when invalidated wholesale", async () => {
+        const core = makeFakeCore();
+        core.addServerAttachment("one", "one.png", "image/png", new Uint8Array([1]));
+        core.addServerAttachment("two", "two.png", "image/png", new Uint8Array([2]));
+        const list = [
+            att("attachments/one", "one.png", "image/png", 1),
+            att("attachments/two", "two.png", "image/png", 1),
+        ];
+        const view = render(<AttachmentList attachments={list} client={core.client} />);
+        await screen.findByAltText("one.png");
+        await screen.findByAltText("two.png");
+        expect(core.callsOf("getAttachment").length).toBe(2);
+
+        // Invalidation with no name clears the cache even without listeners mounted.
+        view.unmount();
+        core.serverAttachments.get("one")!.bytes = new Uint8Array([3, 3, 3]);
+        act(() => invalidateAttachmentMedia());
+        const single = render(<AttachmentList attachments={[list[0]]} client={core.client} />);
+        await single.findByAltText("one.png");
+        expect(core.callsOf("getAttachment").length).toBe(3);
+        single.unmount();
+
+        // With every preview mounted, a wholesale invalidation refetches each once.
+        core.addServerAttachment("three", "three.png", "image/png", new Uint8Array([4]));
+        const mounted = render(<AttachmentList attachments={[list[0], list[1], att("attachments/three", "three.png", "image/png", 1)]} client={core.client} />);
+        await mounted.findByAltText("three.png");
+        const before = core.callsOf("getAttachment").length;
+        act(() => invalidateAttachmentMedia());
+        await waitFor(() => expect(core.callsOf("getAttachment").length).toBe(before + 3));
+    });
+
+    it("stops listening for invalidation after unmount", async () => {
+        const core = makeFakeCore();
+        core.addServerAttachment("gone", "gone.png", "image/png", new Uint8Array([1]));
+        const view = render(<AttachmentList attachments={[att("attachments/gone", "gone.png", "image/png", 1)]} client={core.client} />);
+        await screen.findByAltText("gone.png");
+        view.unmount();
+        expect(() => act(() => invalidateAttachmentMedia("attachments/gone"))).not.toThrow();
+        render(<AttachmentList attachments={[att("attachments/gone", "gone.png", "image/png", 1)]} client={core.client} />);
+        await screen.findByAltText("gone.png");
+        // Cache was dropped by the invalidation even though nothing was mounted.
+        expect(core.callsOf("getAttachment").length).toBe(2);
     });
 
     it("caches loaded media across list remounts", async () => {

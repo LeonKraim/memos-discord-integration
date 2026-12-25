@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "@webpack/common";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { getCanvas } from "../vendor/usememos-canvas/react.js";
 import { drawingFileName } from "../vendor/usememos-canvas/index.js";
 import type { CanvasError, CanvasHandle, CanvasTheme, ToolName } from "../vendor/usememos-canvas/index.js";
@@ -13,6 +14,7 @@ import {
     ImagePlusIcon,
     PencilIcon,
     RedoIcon,
+    SearchIcon,
     SquareIcon,
     TextIcon,
     UndoIcon,
@@ -84,8 +86,20 @@ function canvasErrorMessage(error: CanvasError): string {
     }
 }
 
+const LOUPE_SIZE = 168;
+const LOUPE_ZOOM = 2.5;
+
+function markupFileName(original?: string): string {
+    const raw = (original ?? "").replace(/[\\/]/g, "_").trim();
+    if (!raw) return drawingFileName();
+    return /\.[A-Za-z0-9]{1,8}$/.test(raw) ? raw.replace(/\.[A-Za-z0-9]{1,8}$/, ".png") : `${raw}.png`;
+}
+
 export interface MarkupModalProps {
-    /** Receives the exported PNG (named like Memos drawings) to attach to the next note. */
+    /**
+     * Receives the exported PNG: an existing image's edited PNG (saved in
+     * place by the host) or a new Memos-named drawing to attach to a note.
+     */
     onAttach: (file: File) => void | Promise<void>;
     onClose: () => void;
     /** Existing image to open as a locked background for markup (picture under the drawing). */
@@ -95,6 +109,8 @@ export interface MarkupModalProps {
 /** Drawing editor using the same @usememos/canvas engine as the Memos web UI. */
 export default function MarkupModal({ onAttach, onClose, initialImage }: MarkupModalProps) {
     const canvasRef = useRef<CanvasHandle | null>(null);
+    const wrapRef = useRef<HTMLDivElement | null>(null);
+    const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const aliveRef = useRef(true);
     const initialImageRef = useRef<Blob | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -108,6 +124,8 @@ export default function MarkupModal({ onAttach, onClose, initialImage }: MarkupM
     const [exporting, setExporting] = useState(false);
     const [loadingImage, setLoadingImage] = useState(!!initialImage);
     const [confirmDiscard, setConfirmDiscard] = useState(false);
+    const [magnifierOn, setMagnifierOn] = useState(false);
+    const [loupe, setLoupe] = useState<{ x: number; y: number; left: number; top: number } | null>(null);
     const busyRef = useRef(false);
     const Canvas = getCanvas();
 
@@ -224,6 +242,86 @@ export default function MarkupModal({ onAttach, onClose, initialImage }: MarkupM
         if (msg) setError(msg);
     }
 
+    function toggleMagnifier() {
+        if (busyRef.current) return;
+        setMagnifierOn(on => !on);
+    }
+
+    function paintLoupe(x: number, y: number) {
+        const loupeCanvas = loupeCanvasRef.current;
+        const wrap = wrapRef.current;
+        if (!loupeCanvas || !wrap) return;
+        let ctx: CanvasRenderingContext2D | null = null;
+        try {
+            ctx = loupeCanvas.getContext("2d");
+        } catch {
+            return;
+        }
+        if (!ctx) return;
+        try {
+            const dpr = Math.min(3, Math.max(1, typeof window !== "undefined" && window.devicePixelRatio ? window.devicePixelRatio : 1));
+            const size = Math.max(1, Math.round(LOUPE_SIZE * dpr));
+            if (loupeCanvas.width !== size) loupeCanvas.width = size;
+            if (loupeCanvas.height !== size) loupeCanvas.height = size;
+            const wrapRect = wrap.getBoundingClientRect();
+            const clientX = wrapRect.left + x;
+            const clientY = wrapRect.top + y;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.fillStyle = MARKUP_THEME.paper ?? "#fbfaf7";
+            ctx.fillRect(0, 0, size, size);
+            const sources = wrap.querySelectorAll<HTMLCanvasElement>("canvas");
+            for (const source of Array.from(sources)) {
+                if (source === loupeCanvas) continue;
+                if (source.width <= 0 || source.height <= 0) continue;
+                const rect = source.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) continue;
+                const scaleX = source.width / rect.width;
+                const scaleY = source.height / rect.height;
+                const cssSpan = LOUPE_SIZE / LOUPE_ZOOM;
+                const sw = cssSpan * scaleX;
+                const sh = cssSpan * scaleY;
+                const sx = (clientX - rect.left) * scaleX - sw / 2;
+                const sy = (clientY - rect.top) * scaleY - sh / 2;
+                ctx.drawImage(source, sx, sy, sw, sh, 0, 0, size, size);
+            }
+            ctx.restore();
+        } catch { /* ignore canvas readback errors */ }
+    }
+
+    function handleCanvasPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
+        if (!magnifierOn || exporting || loadingImage) return;
+        if (e.pointerType === "touch") {
+            setLoupe(null);
+            return;
+        }
+        const wrap = wrapRef.current;
+        if (!wrap) return;
+        const rect = wrap.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        const maxLeft = Math.max(4, rect.width - LOUPE_SIZE - 4);
+        const maxTop = Math.max(4, rect.height - LOUPE_SIZE - 4);
+        const left = Math.min(Math.max(4, x + 18), maxLeft);
+        const top = Math.min(Math.max(4, y + 18), maxTop);
+        setLoupe({ x, y, left, top });
+    }
+
+    function handleCanvasPointerLeave() {
+        setLoupe(null);
+    }
+
+    useEffect(() => {
+        if (!magnifierOn || exporting || loadingImage) setLoupe(null);
+    }, [magnifierOn, exporting, loadingImage]);
+
+    useEffect(() => {
+        if (!magnifierOn || exporting || loadingImage || !loupe) return;
+        paintLoupe(loupe.x, loupe.y);
+    }, [magnifierOn, exporting, loadingImage, loupe]);
+
     function requestClose() {
         if (busyRef.current) return;
         const canvas = canvasRef.current;
@@ -253,16 +351,29 @@ export default function MarkupModal({ onAttach, onClose, initialImage }: MarkupM
             canvas.setReadOnly(true);
         } catch { /* ignore */ }
         try {
-            const blob = await canvas.exportPng();
-            const file = new File([blob], drawingFileName(), { type: "image/png" });
-            await onAttach(file);
+            let blob: Blob;
+            try {
+                // Editing an existing image exports the image itself: no paper
+                // padding and no retina upscale (which would add a border).
+                blob = await canvas.exportPng(initialImage ? { padding: 0, scale: 1 } : undefined);
+            } catch {
+                if (aliveRef.current) setError("Couldn't export the drawing");
+                return;
+            }
+            try {
+                const file = new File([blob], markupFileName(initialImage?.filename), { type: "image/png" });
+                await onAttach(file);
+            } catch (e) {
+                if (aliveRef.current) {
+                    setError(e instanceof Error && e.message.trim() ? e.message : "Couldn't save the drawing");
+                }
+                return;
+            }
             if (!aliveRef.current) return;
             try {
                 canvas.markSaved();
             } catch { /* ignore */ }
             onClose();
-        } catch {
-            if (aliveRef.current) setError("Couldn't export the drawing");
         } finally {
             busyRef.current = false;
             if (aliveRef.current) {
@@ -413,6 +524,19 @@ export default function MarkupModal({ onAttach, onClose, initialImage }: MarkupM
                             <FitIcon size={16} />
                         </button>
                     </div>
+                    <div className="mn-markup-magnifier">
+                        <button
+                            type="button"
+                            className={`mn-markup-btn${magnifierOn ? " mn-markup-btn-active" : ""}`}
+                            aria-label="Magnifier"
+                            aria-pressed={magnifierOn}
+                            title="Magnifier: hover over the image to zoom in"
+                            disabled={exporting || loadingImage}
+                            onClick={toggleMagnifier}
+                        >
+                            <SearchIcon size={16} />
+                        </button>
+                    </div>
                     <div className="mn-markup-actions">
                         <button type="button" className="mn-markup-btn" aria-label="Close drawing editor" title="Close" disabled={exporting} onClick={requestClose}>
                             <XIcon size={18} />
@@ -436,7 +560,12 @@ export default function MarkupModal({ onAttach, onClose, initialImage }: MarkupM
                         </button>
                     </div>
                 )}
-                <div className="mn-markup-canvas-wrap">
+                <div
+                    className="mn-markup-canvas-wrap"
+                    ref={wrapRef}
+                    onPointerMove={handleCanvasPointerMove}
+                    onPointerLeave={handleCanvasPointerLeave}
+                >
                     <Canvas
                         ref={canvasRef}
                         className="mn-markup-canvas"
@@ -450,6 +579,19 @@ export default function MarkupModal({ onAttach, onClose, initialImage }: MarkupM
                         onSelectionChange={syncHistory}
                         onError={handleCanvasError}
                     />
+                    {magnifierOn && loupe && !exporting && !loadingImage && (
+                        <canvas
+                            ref={loupeCanvasRef}
+                            className="mn-markup-loupe"
+                            aria-hidden="true"
+                            style={{
+                                left: `${loupe.left}px`,
+                                top: `${loupe.top}px`,
+                                width: LOUPE_SIZE,
+                                height: LOUPE_SIZE,
+                            }}
+                        />
+                    )}
                 </div>
                 <input
                     ref={fileInputRef}
