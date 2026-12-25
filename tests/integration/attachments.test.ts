@@ -3,6 +3,7 @@
  * createNote attachment claiming, sync push to Memos, server attachment fetch,
  * failure recovery and staged-upload cleanup.
  */
+import http from "node:http";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -533,6 +534,38 @@ describe("integration: fetchRemoteImage", () => {
             code: "internal",
             message: "Couldn't finish loading that image",
         });
+    });
+
+    it("downloads a real GIF over local HTTP with the default fetch (no mocked fetch)", async () => {
+        const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+        const server = http.createServer((req, res) => {
+            if (req.url === "/gif.gif") {
+                res.writeHead(200, { "Content-Type": "image/gif", "Content-Length": String(gif.length) });
+                res.end(gif);
+            } else {
+                res.writeHead(404, { "Content-Type": "text/plain" });
+                res.end("missing");
+            }
+        });
+        await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+        const port = (server.address() as { port: number }).port;
+        try {
+            const h = appFor();
+            const { image } = (await h.app.rpc("fetchRemoteImage", {
+                url: `http://127.0.0.1:${port}/gif.gif`,
+            })) as { image: { filename: string; type: string; size: number; content: string } };
+            expect(image).toEqual({
+                filename: "gif.gif",
+                type: "image/gif",
+                size: gif.length,
+                content: gif.toString("base64"),
+            });
+            await expect(h.app.rpc("fetchRemoteImage", {
+                url: `http://127.0.0.1:${port}/missing.gif`,
+            })).rejects.toMatchObject({ code: "not_found", message: "Image not found at that link" });
+        } finally {
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
     });
 });
 

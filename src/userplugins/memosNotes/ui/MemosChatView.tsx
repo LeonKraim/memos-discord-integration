@@ -781,13 +781,22 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         setMediaSending({ label, progress: 0 });
         let file: File;
         try {
-            const res = await fetch(url, { method: "GET" });
-            if (!res.ok) throw new Error(`Couldn't load that ${label}`);
-            const blob = await res.blob();
-            if (blob.size === 0) throw new Error(`That ${label} was empty`);
-            if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error(`${label} is too large (max 10 MB)`);
-            file = new File([blob], sanitizeUploadFilename(filename), {
-                type: type || blob.type || "application/octet-stream",
+            // Download through the local core: Discord's page CSP blocks
+            // renderer fetches to GIF CDNs (e.g. static.klipy.com).
+            const res = await client.fetchRemoteImage(url);
+            if (!res.ok) {
+                if (client.isOfflineError(res.error.code)) {
+                    setConn("offline");
+                    setCoreError(res.error.message);
+                }
+                throw new Error(`Couldn't load that ${label}`);
+            }
+            const data = res.value.image;
+            const bytes = base64ToBytes(data.content || "");
+            if (bytes.length === 0) throw new Error(`That ${label} was empty`);
+            if (bytes.length > MAX_ATTACHMENT_BYTES) throw new Error(`${label} is too large (max 10 MB)`);
+            file = new File([bytes as unknown as BlobPart], sanitizeUploadFilename(filename), {
+                type: data.type || type || "application/octet-stream",
             });
         } catch (e) {
             if (disposedRef.current) return;

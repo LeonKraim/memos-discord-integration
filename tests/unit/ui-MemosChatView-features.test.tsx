@@ -276,17 +276,16 @@ describe("MemosChatView attachments", () => {
 });
 
 describe("MemosChatView pickers and media", () => {
-    it("downloads a picked GIF, uploads it and sends it as the note attachment", async () => {
-        const fetchMock = vi.fn(async () => ({
-            ok: true,
-            blob: async () => new Blob([new Uint8Array([71, 73, 70, 56])], { type: "image/gif" }),
-        }));
+    it("downloads a picked GIF through the core instead of renderer fetch, uploads it and sends it", async () => {
+        // Mimic Discord's CSP: any renderer fetch rejects.
+        const fetchMock = vi.fn(async () => { throw new TypeError("Failed to fetch"); });
         vi.stubGlobal("fetch", fetchMock);
         setRestApiHandlerForTests(() => ({
             status: 200,
             body: { gifs: [{ id: "g1", title: "Happy Dance", src: "https://media.example/g1.gif", preview: "https://media.example/tiny.gif" }] },
         }));
         const { core, container } = await loaded();
+        core.addRemoteImage("https://media.example/g1.gif", "g1.gif", "image/gif", [71, 73, 70, 56, 57, 97]);
         fireEvent.change(composer(), { target: { value: "party" } });
         fireEvent.click(screen.getByLabelText("Open GIF picker"));
         const dialog = await screen.findByRole("dialog", { name: "GIF picker" });
@@ -294,7 +293,8 @@ describe("MemosChatView pickers and media", () => {
         fireEvent.click(gifButton);
 
         await waitFor(() => expect(core.callsOf("createNote")).toHaveLength(1));
-        expect(fetchMock).toHaveBeenCalledWith("https://media.example/g1.gif", { method: "GET" });
+        expect(core.callsOf("fetchRemoteImage")).toEqual([{ url: "https://media.example/g1.gif" }]);
+        expect(fetchMock).not.toHaveBeenCalled();
         expect(core.callsOf("createNote")[0]).toMatchObject({ content: "party", attachments: ["up-1"] });
         expect(core.uploads.get("up-1")).toMatchObject({ filename: "gif-g1.gif", type: "image/gif", finished: true });
         expect(composer().value).toBe("");
@@ -303,8 +303,9 @@ describe("MemosChatView pickers and media", () => {
         expect(container.querySelector(".mn-composer-error")).toBeNull();
     });
 
-    it("shows a composer error and stays idle when the GIF download fails", async () => {
-        vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, blob: async () => new Blob([]) })));
+    it("shows a composer error and stays idle when the core GIF download fails", async () => {
+        const fetchMock = vi.fn(async () => { throw new TypeError("Failed to fetch"); });
+        vi.stubGlobal("fetch", fetchMock);
         setRestApiHandlerForTests(() => ({
             status: 200,
             body: { gifs: [{ id: "g1", title: "Broken", src: "https://media.example/bad.gif" }] },
@@ -313,9 +314,26 @@ describe("MemosChatView pickers and media", () => {
         fireEvent.click(screen.getByLabelText("Open GIF picker"));
         fireEvent.click(await screen.findByRole("button", { name: "Send GIF Broken" }));
         await waitFor(() => expect(composerError(container)).toBe("Couldn't load that GIF"));
+        expect(core.callsOf("fetchRemoteImage")).toEqual([{ url: "https://media.example/bad.gif" }]);
+        expect(fetchMock).not.toHaveBeenCalled();
         expect(core.callsOf("createNote")).toHaveLength(0);
         expect(container.querySelector(".mn-pending")).toBeNull();
         expect((screen.getByLabelText("Open GIF picker") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("treats a core GIF download that becomes offline as an offline connection", async () => {
+        setRestApiHandlerForTests(() => ({
+            status: 200,
+            body: { gifs: [{ id: "g1", title: "Offline", src: "https://media.example/offline.gif" }] },
+        }));
+        const { core, container } = await loaded({}, c => {
+            c.failNext("fetchRemoteImage", { code: "core_offline", message: "Core offline" });
+        });
+        fireEvent.click(screen.getByLabelText("Open GIF picker"));
+        fireEvent.click(await screen.findByRole("button", { name: "Send GIF Offline" }));
+        await waitFor(() => expect(composerError(container)).toBe("Couldn't load that GIF"));
+        expect(core.callsOf("fetchRemoteImage")).toHaveLength(1);
+        expect(core.callsOf("createNote")).toHaveLength(0);
     });
 
     it("sends a picked sticker as an SVG attachment", async () => {
