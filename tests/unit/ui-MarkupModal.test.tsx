@@ -16,6 +16,8 @@ const mock = vi.hoisted(() => ({
     inserted: [] as string[],
     insertCalls: [] as Array<{ blob: Blob; opts: { background?: boolean; at?: [number, number] } | undefined }>,
     insertImpl: null as null | ((blob: Blob, opts?: { background?: boolean }) => Promise<unknown>),
+    scene: { elements: [] } as any,
+    setScenes: [] as any[],
 }));
 
 vi.mock("../../src/userplugins/memosNotes/vendor/usememos-canvas/react.js", async () => {
@@ -48,6 +50,12 @@ vi.mock("../../src/userplugins/memosNotes/vendor/usememos-canvas/react.js", asyn
                     mock.inserted.push(f.name);
                     return mock.insertImpl ? mock.insertImpl(f, opts) : Promise.resolve();
                 },
+                getScene: () => mock.scene,
+                setScene: (scene: any) => {
+                    mock.scene = scene;
+                    mock.setScenes.push(scene);
+                    mock.calls.push("setScene");
+                },
             }), []);
             return React.createElement("canvas", {
                 className: props.className,
@@ -75,6 +83,8 @@ beforeEach(() => {
     mock.inserted = [];
     mock.insertCalls = [];
     mock.insertImpl = null;
+    mock.scene = { elements: [] };
+    mock.setScenes = [];
     mock.exportOpts = undefined;
     mock.exportCalls = [];
     mock.exportPng = async () => new Blob(["png-bytes"], { type: "image/png" });
@@ -286,6 +296,36 @@ describe("MarkupModal", () => {
         });
         expect(await screen.findByRole("button", { name: "Save drawing" })).toHaveProperty("disabled", false);
         expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("zeroes the background image stroke so exports have no paper border", async () => {
+        mock.scene = {
+            elements: [
+                { id: "image-1", type: "image", x: 0, y: 0, width: 120, height: 80, strokeWidth: 2, locked: true },
+                { id: "pen-1", type: "freedraw", x: 5, y: 5, width: 10, height: 10, strokeWidth: 4 },
+            ],
+            appState: { viewBackgroundColor: "#fbfaf7" },
+            files: { f1: { mimeType: "image/png", dataURL: "data:image/png;base64,AA==" } },
+        };
+        mock.insertImpl = async () => "image-1";
+        render(<MarkupModal onAttach={vi.fn()} onClose={vi.fn()} initialImage={{ blob: new Blob(["x"]), filename: "photo.png" }} />);
+        await waitFor(() => expect(screen.getByRole("button", { name: "Save drawing" })).toHaveProperty("disabled", false));
+        expect(mock.setScenes).toHaveLength(1);
+        expect(mock.setScenes[0].elements.find((el: any) => el.id === "image-1").strokeWidth).toBe(0);
+        expect(mock.setScenes[0].elements.find((el: any) => el.id === "pen-1").strokeWidth).toBe(4);
+        expect(mock.setScenes[0].files).toEqual(mock.scene.files);
+    });
+
+    it("tolerates scene inspection failures when preparing the background image", async () => {
+        mock.insertImpl = async () => "image-1";
+        const original = mock.scene;
+        mock.scene = null;
+        render(<MarkupModal onAttach={vi.fn()} onClose={vi.fn()} initialImage={{ blob: new Blob(["x"]), filename: "photo.png" }} />);
+        await waitFor(() => expect(screen.getByRole("button", { name: "Save drawing" })).toHaveProperty("disabled", false));
+        expect(mock.setScenes).toHaveLength(0);
+        expect(mock.scene).toBeNull();
+        expect(screen.queryByRole("alert")).toBeNull();
+        mock.scene = original;
     });
 
     it("shows an error when the background image cannot be loaded", async () => {

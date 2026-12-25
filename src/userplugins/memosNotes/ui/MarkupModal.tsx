@@ -170,8 +170,24 @@ export default function MarkupModal({ onAttach, onClose, initialImage }: MarkupM
         setLoadingImage(true);
         setError("");
         Promise.resolve(canvas.insertImage(initialImage.blob, { background: true }))
-            .then(() => {
+            .then(imageId => {
                 if (cancelled) return;
+                // Image elements default to strokeWidth 2. Export bounds add
+                // strokeWidth/2 on every side, which paints a 1 px paper border
+                // around an edited image even with padding: 0.
+                if (typeof imageId === "string") {
+                    try {
+                        const scene = canvas.getScene();
+                        const image = scene.elements.find(el => el.id === imageId);
+                        if (image && image.strokeWidth !== 0) {
+                            canvas.setScene({
+                                ...scene,
+                                elements: scene.elements.map(el =>
+                                    el.id === imageId ? { ...el, strokeWidth: 0 } : el),
+                            });
+                        }
+                    } catch { /* export still works with the border */ }
+                }
                 syncHistory();
                 try {
                     const vp = canvas.getViewport();
