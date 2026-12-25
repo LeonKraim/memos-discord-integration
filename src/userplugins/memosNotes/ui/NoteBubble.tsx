@@ -43,6 +43,8 @@ export interface NoteBubbleProps {
     onRetry: () => void;
     /** When set, the note is detached from the timeline and pinned at this spot. */
     floatPos?: NotePosition;
+    /** Briefly flashes the row after jumping to it from Pinned Messages. */
+    highlighted?: boolean;
     /**
      * Visual-only displacement while another note is dragged over this one.
      * Not persisted: the actual position only changes when the drag is dropped.
@@ -82,7 +84,7 @@ export default function NoteBubble(props: NoteBubbleProps) {
         onTagStart, onTagChange, onTagSave, onTagCancel, onTagToggle,
         onDeleteAsk, onDeleteConfirm,
         onDeleteCancel, onTogglePin, onCopy, onTagClick, onRetry,
-        floatPos, previewDelta, onReleasePosition, onDrop, onDragMove, constrainDrag, onDragEnd,
+        floatPos, highlighted, previewDelta, onReleasePosition, onDrop, onDragMove, constrainDrag, onDragEnd,
     } = props;
 
     const { ref, dragging, onPointerDown } = useBubbleDrag(DRAG_PHYSICS, {
@@ -210,7 +212,8 @@ export default function NoteBubble(props: NoteBubbleProps) {
                 `mn-bubble-row${note.pinned ? " mn-bubble-row-pinned" : ""}` +
                 `${compact ? " mn-bubble-row-compact" : ""}` +
                 `${dragging ? " mn-bubble-row-dragging" : ""}` +
-                `${floatPos ? " mn-bubble-row-floating" : ""}`
+                `${floatPos ? " mn-bubble-row-floating" : ""}` +
+                `${highlighted ? " mn-bubble-row-highlight" : ""}`
             }
             data-note-id={note.id}
             data-sync={note.syncState}
@@ -218,6 +221,7 @@ export default function NoteBubble(props: NoteBubbleProps) {
             data-floating={floatPos ? "true" : "false"}
             data-grouped={compact ? "true" : "false"}
             data-preview-pushed={previewDelta && (previewDelta.dx !== 0 || previewDelta.dy !== 0) ? "true" : "false"}
+            data-highlighted={highlighted ? "true" : "false"}
             style={{
                 ...(floatPos ? { left: `${floatPos.x}px`, top: `${floatPos.y}px` } : null),
                 ...(previewDelta && (previewDelta.dx !== 0 || previewDelta.dy !== 0)

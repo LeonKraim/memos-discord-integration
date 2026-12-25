@@ -397,6 +397,21 @@
 .mn-pinned-item-main {
     flex: 1;
     min-width: 0;
+    display: block;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.mn-pinned-item-main:focus-visible {
+    outline: 2px solid var(--mn-accent, #5865f2);
+    outline-offset: -2px;
 }
 
 .mn-pinned-item-head {
@@ -1079,6 +1094,18 @@
     cursor: grabbing;
     scale: 1.03;
     filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.5));
+}
+
+/* Flash when jumping to a note from the Pinned Messages menu. */
+.mn-bubble-row-highlight {
+    background: rgba(88, 101, 242, 0.28);
+    animation: mn-note-highlight 1.8s ease-out;
+}
+
+@keyframes mn-note-highlight {
+    0% { background: rgba(88, 101, 242, 0.46); }
+    55% { background: rgba(88, 101, 242, 0.24); }
+    100% { background: rgba(88, 101, 242, 0); }
 }
 
 .mn-msg-compact-time {

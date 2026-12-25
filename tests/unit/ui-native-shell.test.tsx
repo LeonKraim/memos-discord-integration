@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MemosChatView, { resetViewDraftForTests } from "../../src/userplugins/memosNotes/ui/MemosChatView.tsx";
 import type { Note } from "../../src/userplugins/memosNotes/types.ts";
@@ -155,6 +155,34 @@ describe("Discord-DM chrome: pinned messages popover", () => {
         fireEvent.click(screen.getByRole("button", { name: "Pinned Messages" }));
         const pop = screen.getByRole("dialog", { name: "Pinned Messages" });
         expect(within(pop).getByText("pinned one")).toBeTruthy();
+    });
+
+    it("jumps to a pinned note, highlights it, and clears filters hiding it", async () => {
+        const { container } = await loaded({ notes });
+        fireEvent.change(screen.getByLabelText("Search notes"), { target: { value: "no such note" } });
+        fireEvent.click(screen.getByRole("button", { name: "Pinned Messages" }));
+        const pop = screen.getByRole("dialog", { name: "Pinned Messages" });
+        fireEvent.click(within(pop).getByRole("button", { name: "Jump to pinned note: pinned one" }));
+        expect(screen.queryByRole("dialog", { name: "Pinned Messages" })).toBeNull();
+        expect((screen.getByLabelText("Search notes") as HTMLInputElement).value).toBe("");
+        const row = container.querySelector('.mn-bubble-row[data-note-id="p1"]') as HTMLElement;
+        expect(row).toBeTruthy();
+        expect(row.className).toContain("mn-bubble-row-highlight");
+        expect(row.getAttribute("data-highlighted")).toBe("true");
+        await waitFor(
+            () => expect(container.querySelector('.mn-bubble-row[data-note-id="p1"]')?.getAttribute("data-highlighted")).toBe("false"),
+            { timeout: 3000 },
+        );
+    });
+
+    it("unpinning from the popover does not jump or highlight the note", async () => {
+        await loaded({ notes });
+        fireEvent.click(screen.getByRole("button", { name: "Pinned Messages" }));
+        const pop = screen.getByRole("dialog", { name: "Pinned Messages" });
+        await act(async () => { fireEvent.click(within(pop).getByLabelText("Unpin note")); });
+        expect(screen.getByRole("dialog", { name: "Pinned Messages" })).toBeTruthy();
+        expect(screen.queryByRole("dialog", { name: "Pinned Messages" })?.querySelector(".mn-bubble-row-highlight")).toBeNull();
+        expect(document.querySelector(".mn-bubble-row-highlight")).toBeNull();
     });
 
     it("closes on Escape, outside click, and unpins from the popover", async () => {

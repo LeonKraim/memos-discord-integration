@@ -190,6 +190,7 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const [retrying, setRetrying] = useState(false);
     const [layoutTick, setLayoutTick] = useState(0);
     const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
+    const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
     const disposedRef = useRef(false);
     const seqRef = useRef(0);
@@ -206,6 +207,8 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const positionsRef = useRef<NotePositions>({});
     const positionsLoadedRef = useRef(false);
     const dragBaseRef = useRef<Record<string, NotePosition | undefined>>({});
+    const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingJumpRef = useRef<string | null>(null);
     const me = getDiscordIdentity();
 
     const setDraft = useCallback((value: string) => {
@@ -289,9 +292,44 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
     const tags = useMemo(() => collectTags(notes), [notes]);
     const draftTags = useMemo(() => new Set(extractTags(draft)), [draft]);
     const visible = useMemo(() => filterNotes(sorted, { query, tag: tagFilter ?? "" }), [sorted, query, tagFilter]);
-    const floatingNotes = useMemo(() => visible.filter(n => positions[n.id]), [visible, positions]);
+    const filtering = query.trim().length > 0 || tagFilter !== null;
+    // While filtering, matching notes are shown as a plain chronological list:
+    // no Pinned section split and no detached/floating arrangement.
+    const floatingNotes = useMemo(() => (filtering ? [] : visible.filter(n => positions[n.id])), [filtering, visible, positions]);
     const pinnedNotes = useMemo(() => sorted.filter(n => n.pinned), [sorted]);
+    const pinnedFlowNotes = useMemo(() => pinnedNotes.filter(n => !positions[n.id]), [pinnedNotes, positions]);
     const timelineNotes = useMemo(() => visible.filter(n => !n.pinned && !positions[n.id]), [visible, positions]);
+
+    useEffect(() => () => {
+        if (highlightTimerRef.current) {
+            clearTimeout(highlightTimerRef.current);
+            highlightTimerRef.current = null;
+        }
+    }, []);
+
+    // Scroll a jumped-to pinned note into view once its row is on screen
+    // (clearing an active filter may need one more render first).
+    useEffect(() => {
+        const id = pendingJumpRef.current;
+        if (!id || highlightedId !== id) return;
+        const scroller = scrollRef.current;
+        const row = scroller?.querySelector<HTMLElement>(`.mn-bubble-row[data-note-id="${id}"]`);
+        if (!scroller || !row) return;
+        pendingJumpRef.current = null;
+        const sRect = scroller.getBoundingClientRect();
+        const rRect = row.getBoundingClientRect();
+        const target = scroller.scrollTop + (rRect.top - sRect.top) - Math.max(0, (scroller.clientHeight - rRect.height) / 2);
+        const top = Math.max(0, Math.round(target));
+        if (typeof scroller.scrollTo === "function") {
+            try {
+                scroller.scrollTo({ top, behavior: "smooth" });
+            } catch {
+                scroller.scrollTop = top;
+            }
+        } else {
+            scroller.scrollTop = top;
+        }
+    }, [highlightedId, query, tagFilter, visible]);
 
     // Drop a tag filter whose tag no longer exists.
     useEffect(() => {
@@ -992,6 +1030,23 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         setTagFilter(prev => (prev && prev.toLowerCase() === tag.toLowerCase() ? null : tag));
     }
 
+    /** Close the pinned menu, reveal the note (clearing filters if needed) and briefly highlight it. */
+    function handlePinnedJump(note: Note) {
+        setShowPinned(false);
+        if (!visible.some(n => n.id === note.id)) {
+            setQuery("");
+            setTagFilter(null);
+        }
+        pendingJumpRef.current = note.id;
+        setHighlightedId(note.id);
+        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = setTimeout(() => {
+            highlightTimerRef.current = null;
+            pendingJumpRef.current = null;
+            setHighlightedId(null);
+        }, 1800);
+    }
+
     /** Native Discord toast when available, in-pane banner otherwise. */
     function notify(text: string, kind: "info" | "success" | "error" = "info") {
         if (typeof showToast === "function") {
@@ -1031,10 +1086,10 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
         }
     }
 
-    const renderBubble = (note: Note, groupStart = true) => {
+    const renderBubble = (note: Note, groupStart = true, flat = false) => {
         const isEditing = editingId === note.id;
         const isTagging = taggingId === note.id;
-        const floatPos = positions[note.id];
+        const floatPos = flat ? undefined : positions[note.id];
         return (
             <NoteBubble
                 key={note.id}
@@ -1072,6 +1127,7 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                 onCopy={n => void handleCopy(n)}
                 onTagClick={handleTagClick}
                 onRetry={() => void handleRetry()}
+                highlighted={highlightedId === note.id}
                 floatPos={floatPos}
                 previewDelta={dragPreview && dragPreview.id !== note.id ? dragPreview.deltas[note.id] : undefined}
                 onReleasePosition={handleReleasePosition}
@@ -1264,13 +1320,19 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                             ) : (
                                                 pinnedNotes.map(note => (
                                                     <div key={note.id} className="mn-pinned-item" role="listitem">
-                                                        <div className="mn-pinned-item-main">
+                                                        <button
+                                                            type="button"
+                                                            className="mn-pinned-item-main"
+                                                            aria-label={`Jump to pinned note: ${note.content}`}
+                                                            title="Jump to note"
+                                                            onClick={() => handlePinnedJump(note)}
+                                                        >
                                                             <div className="mn-pinned-item-head">
                                                                 <span className="mn-pinned-author">{me.name}</span>
                                                                 <span className="mn-pinned-time">{formatTime(note.createdAt, now)}</span>
                                                             </div>
                                                             <div className="mn-pinned-text">{note.content}</div>
-                                                        </div>
+                                                        </button>
                                                         <button
                                                             type="button"
                                                             className="mn-icon-btn mn-pinned-unpin"
@@ -1427,17 +1489,33 @@ export default function MemosChatView({ client, onClose, pollMs = 4000 }: MemosC
                                                 </>
                                             )}
                                         </div>
+                                    ) : filtering ? (
+                                        <section className="mn-section" aria-label="Filtered notes">
+                                            {visible.flatMap((note, i) => {
+                                                const day = dayKey(note.createdAt);
+                                                const prevDay = i > 0 ? dayKey(visible[i - 1].createdAt) : null;
+                                                const row = [renderBubble(note, isGroupStart(i > 0 ? visible[i - 1] : undefined, note), true)];
+                                                if (day !== prevDay) {
+                                                    row.unshift(
+                                                        <div key={`divider-${day}`} className="mn-date-divider" role="separator">
+                                                            <span className="mn-date-divider-label">{formatDateDivider(note.createdAt)}</span>
+                                                        </div>,
+                                                    );
+                                                }
+                                                return row;
+                                            })}
+                                        </section>
                                     ) : (
                                         <>
-                                            {pinnedNotes.length > 0 && (
+                                            {pinnedFlowNotes.length > 0 && (
                                                 <section className="mn-section" aria-label="Pinned notes">
                                                     <div className="mn-section-label">Pinned</div>
-                                                    {pinnedNotes.map((note, i) => renderBubble(note, isGroupStart(pinnedNotes[i - 1], note)))}
+                                                    {pinnedFlowNotes.map((note, i) => renderBubble(note, isGroupStart(pinnedFlowNotes[i - 1], note)))}
                                                 </section>
                                             )}
                                             {timelineNotes.length > 0 && (
                                                 <section className="mn-section" aria-label="Notes">
-                                                    {pinnedNotes.length > 0 && <div className="mn-section-label">Conversation</div>}
+                                                    {pinnedFlowNotes.length > 0 && <div className="mn-section-label">Conversation</div>}
                                                     {timelineNotes.flatMap((note, i) => {
                                                         const day = dayKey(note.createdAt);
                                                         const prevDay = i > 0 ? dayKey(timelineNotes[i - 1].createdAt) : null;

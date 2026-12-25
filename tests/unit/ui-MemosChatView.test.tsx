@@ -658,6 +658,52 @@ describe("MemosChatView copy", () => {
     });
 });
 
+describe("MemosChatView pinned and detached layout", () => {
+    it("renders a pinned floating note once, with no empty Pinned section label", async () => {
+        const { container } = await loaded({
+            notes: [
+                { id: "p1", content: "pinned floating #work", pinned: true, createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "c1", content: "plain note", createdAt: "2026-12-24T10:01:00.000Z" },
+            ],
+            positions: { p1: { x: 40, y: 60 } },
+        });
+        const rows = container.querySelectorAll('.mn-bubble-row[data-note-id="p1"]');
+        expect(rows).toHaveLength(1);
+        expect(rows[0].closest(".mn-float-notes")).toBeTruthy();
+        expect(rows[0].className).toContain("mn-bubble-row-floating");
+        expect(container.querySelector('section[aria-label="Pinned notes"]')).toBeNull();
+        expect(screen.queryByText("Pinned")).toBeNull();
+        expect(rowIds(container)).toEqual(["c1", "p1"]);
+    });
+
+    it("shows tag-filtered notes in a flat chronological list without pinned or floating arrangement", async () => {
+        const { container } = await loaded({
+            notes: [
+                { id: "c1", content: "earlier #work", createdAt: "2026-12-24T10:00:00.000Z" },
+                { id: "p1", content: "pinned #work", pinned: true, createdAt: "2026-12-24T10:01:00.000Z" },
+                { id: "f1", content: "floating #work", createdAt: "2026-12-24T10:02:00.000Z" },
+                { id: "x1", content: "other #home", createdAt: "2026-12-24T10:03:00.000Z" },
+            ],
+            positions: { f1: { x: 120, y: 300 } },
+        });
+        const group = screen.getByRole("group", { name: "Filter by tag" });
+        fireEvent.click(within(group).getByRole("button", { name: "#work" }));
+        expect(rowIds(container)).toEqual(["c1", "p1", "f1"]);
+        expect(container.querySelector('section[aria-label="Pinned notes"]')).toBeNull();
+        expect(container.querySelector(".mn-float-notes")).toBeNull();
+        expect(container.querySelector(".mn-bubble-row-floating")).toBeNull();
+        expect(container.querySelector(".mn-bubble-row-highlight")).toBeNull();
+        const f1 = container.querySelector('.mn-bubble-row[data-note-id="f1"]') as HTMLElement;
+        expect(f1.style.left).toBe("");
+        expect(f1.getAttribute("data-floating")).toBe("false");
+
+        fireEvent.click(within(group).getByRole("button", { name: "All" }));
+        expect(container.querySelector('section[aria-label="Pinned notes"]')).toBeTruthy();
+        expect(container.querySelector(".mn-float-notes .mn-bubble-row")).toBeTruthy();
+        expect(rowIds(container)).toContain("x1");
+    });
+});
+
 describe("MemosChatView search and tag filters", () => {
     const twoNotes: FakeCoreOptions = {
         notes: [
